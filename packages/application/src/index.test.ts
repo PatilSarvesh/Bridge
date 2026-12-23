@@ -12,7 +12,7 @@ import type {
 } from "@bridge/contracts";
 import type { AuditEvent, Notification, Principal, Project } from "@bridge/domain";
 import { BridgeMetrics } from "@bridge/observability";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { BridgeService, InMemoryBridgeRepository } from "./index.js";
 
@@ -2734,15 +2734,26 @@ describe("Bridge decision workflow", () => {
       })(),
     });
 
-    const run = await service.startRun(agent, project.id, {
+    const runInput: Parameters<BridgeService["startRun"]>[2] = {
       idempotencyKey: "rollback-run-001",
       client: "codex",
       capability: "cli",
       taskSummary: "Verify atomic rollback behavior",
       scope: { component: "transfers" },
       externalLinks: [],
-    });
+    };
+    repository.failAction = "run.started";
+    const runWrites = vi.spyOn(repository, "saveIdempotentRun");
+    await expect(service.startRun(agent, project.id, runInput)).rejects.toThrow("Injected failure");
+    expect(runWrites).toHaveBeenCalledOnce();
+    const [runKey, failedRunId] = runWrites.mock.calls[0]!;
+    expect(await repository.getIdempotentRunRequestHash(runKey)).toBeUndefined();
+    expect(await repository.getRunContinuationKey(failedRunId)).toBeUndefined();
+    expect(await repository.listRuns(project.id)).toEqual([]);
+    repository.failAction = undefined;
+    const run = await service.startRun(agent, project.id, runInput);
     repository.failAction = "assumption.recorded";
+    const assumptionWrites = vi.spyOn(repository, "saveIdempotentAssumption");
     await expect(
       service.recordAssumption(
         agent,
@@ -2752,18 +2763,17 @@ describe("Bridge decision workflow", () => {
     ).rejects.toThrow("Injected failure");
     expect(await repository.listAssumptions(project.id)).toEqual([]);
     expect(await repository.getRun(run.run.id)).toMatchObject({ assumptionIds: [], version: 1 });
-    expect(
-      await repository.findIdempotentAssumption(
-        `assumption:${agent.organizationId}:${agent.id}:rollback-assumption-001`,
-      ),
-    ).toBeUndefined();
+    expect(assumptionWrites).toHaveBeenCalledOnce();
+    const [assumptionKey] = assumptionWrites.mock.calls[0]!;
+    expect(await repository.getIdempotentAssumptionRequestHash(assumptionKey)).toBeUndefined();
 
     repository.failAction = "question.created";
+    const questionWrites = vi.spyOn(repository, "saveIdempotentQuestion");
     await expect(service.createQuestion(agent, project.id, questionInput())).rejects.toThrow("Injected failure");
     expect(await repository.listQuestions(project.id)).toEqual([]);
-    expect(
-      await repository.findIdempotentQuestion(`${agent.organizationId}:${agent.id}:question-key-001`),
-    ).toBeUndefined();
+    expect(questionWrites).toHaveBeenCalledOnce();
+    const [questionKey] = questionWrites.mock.calls[0]!;
+    expect(await repository.getIdempotentRequestHash(questionKey)).toBeUndefined();
 
     repository.failAction = undefined;
     const question = await service.createQuestion(agent, project.id, questionInput());
@@ -2778,8 +2788,12 @@ describe("Bridge decision workflow", () => {
     expect(await repository.getQuestion(question.id)).toMatchObject({ status: "open", version: 1 });
 
     repository.failAction = "artifact.version_published";
+    const artifactWrites = vi.spyOn(repository, "saveIdempotentArtifactVersion");
     await expect(service.publishArtifact(agent, project.id, artifactInput())).rejects.toThrow("Injected failure");
     expect(await repository.listArtifacts(project.id)).toEqual([]);
+    expect(artifactWrites).toHaveBeenCalledOnce();
+    const [artifactKey] = artifactWrites.mock.calls[0]!;
+    expect(await repository.getIdempotentArtifactRequestHash(artifactKey)).toBeUndefined();
 
     repository.failAction = undefined;
     const publication = await service.publishArtifact(agent, project.id, artifactInput());
