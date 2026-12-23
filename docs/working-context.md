@@ -16,6 +16,7 @@
 Local PostgreSQL is the durable validation target. AWS services and deployment are deferred, superseding earlier hosting and SES plans. Keep worker email disabled. Existing provider code and historical notes are retained.
 
 - Project-scoped retry keys cover runs, assumptions, questions and specification publication. Legacy retries require a matching project. Mismatched run links return `RUN_NOT_FOUND` before writes.
+- PR #45 also updates Next.js, Fastify, the MCP SDK, Zod and affected transitive dependencies. The shared timestamp validator preserves minute precision with a required zone alongside seconds and fractional seconds. Regenerate schema snapshots after contract changes.
 - Expiry from maintenance or a read records the same system audit and owner notifications in one transaction. In-memory credential checks now support the same clock as the service.
 - Isolated PostgreSQL tests cover project isolation and same-project retry alongside RLS and persistence. No migration or new provider is required. Existing data is unchanged. Historical missed alerts are not backfilled.
 

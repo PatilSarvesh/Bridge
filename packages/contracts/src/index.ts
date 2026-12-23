@@ -1,5 +1,8 @@
 import { z } from "zod";
 
+// Bridge also accepts minute-precision timestamps from existing clients.
+const timestampSchema = z.union([z.iso.datetime({ offset: true }), z.iso.datetime({ offset: true, precision: -1 })]);
+
 export const principalTypeSchema = z.enum(["human", "agent", "ci", "integration"]);
 export const questionTypeSchema = z.enum([
   "information",
@@ -48,7 +51,7 @@ export const recordOutboxDeliveryFeedbackInputSchema = z
       .trim()
       .regex(/^[A-Za-z0-9][A-Za-z0-9._:/+=-]{0,499}$/),
     type: notificationDeliveryFeedbackTypeSchema,
-    receivedAt: z.string().datetime({ offset: true }),
+    receivedAt: timestampSchema,
   })
   .superRefine((value, context) => {
     const expectedProvider = value.channel === "email" ? "ses" : "slack";
@@ -464,7 +467,7 @@ export const directoryGroupStatusSchema = z.enum(["active", "disabled"]);
 export const syncDirectoryGroupInputSchema = z
   .object({
     expectedVersion: z.number().int().positive(),
-    sourceUpdatedAt: z.string().datetime({ offset: true }),
+    sourceUpdatedAt: timestampSchema,
     status: directoryGroupStatusSchema,
     members: z
       .array(
@@ -501,7 +504,7 @@ const serviceIdentityConfigurationSchema = z
     allProjects: z.boolean().default(false),
     projectMemberships: z.array(projectMembershipConfigurationSchema).max(100).default([]),
     scopes: z.array(serviceCapabilityScopeSchema).min(1).max(30),
-    expiresAt: z.string().datetime({ offset: true }).optional(),
+    expiresAt: timestampSchema.optional(),
   })
   .superRefine((value, context) => {
     const projectIds = new Set<string>();
@@ -573,7 +576,7 @@ export const syncGithubPullRequestInputSchema = z
       .string()
       .trim()
       .regex(/^[0-9a-f]{40}$/),
-    sourceUpdatedAt: z.string().datetime({ offset: true }),
+    sourceUpdatedAt: timestampSchema,
     decisionIds: z.array(z.string().trim().min(1).max(100)).max(50).default([]),
     artifactVersionIds: z.array(z.string().trim().min(1).max(100)).max(50).default([]),
   })
@@ -615,7 +618,7 @@ export const syncGithubIssueInputSchema = z
       .max(2_000)
       .refine((value) => value.startsWith("https://github.com/"), "canonicalUrl must be an HTTPS GitHub issue URL."),
     labels: z.array(z.string().trim().min(1).max(100)).max(50).default([]),
-    sourceUpdatedAt: z.string().datetime({ offset: true }),
+    sourceUpdatedAt: timestampSchema,
     decisionIds: z.array(z.string().trim().min(1).max(100)).max(50).default([]),
     artifactVersionIds: z.array(z.string().trim().min(1).max(100)).max(50).default([]),
   })
@@ -672,7 +675,7 @@ export const createQuestionInputSchema = z
     risk: riskSchema,
     reversible: z.boolean(),
     blocking: z.boolean(),
-    dueAt: z.string().datetime({ offset: true }).optional(),
+    dueAt: timestampSchema.optional(),
     options: z.array(questionOptionInputSchema).max(10).default([]),
     recommendationKey: z.string().trim().min(1).max(80).optional(),
     fallback: z.string().trim().min(1).max(2_000).nullable().optional(),
@@ -872,8 +875,8 @@ export const outboxOperationsQuerySchema = z.object({
 export const projectAnalyticsQuerySchema = z
   .object({
     client: agentRunClientSchema.optional(),
-    startedFrom: z.string().datetime({ offset: true }).optional(),
-    startedTo: z.string().datetime({ offset: true }).optional(),
+    startedFrom: timestampSchema.optional(),
+    startedTo: timestampSchema.optional(),
   })
   .superRefine((value, context) => {
     if (value.startedFrom && value.startedTo && Date.parse(value.startedFrom) > Date.parse(value.startedTo)) {
@@ -896,8 +899,8 @@ const auditFilterFields = {
     .trim()
     .regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/)
     .optional(),
-  createdFrom: z.string().datetime({ offset: true }).optional(),
-  createdTo: z.string().datetime({ offset: true }).optional(),
+  createdFrom: timestampSchema.optional(),
+  createdTo: timestampSchema.optional(),
 };
 
 function validateAuditDateRange(
@@ -957,8 +960,8 @@ export const decisionListQuerySchema = z
     status: decisionStatusSchema.optional(),
     category: z.string().trim().min(2).max(100).optional(),
     ownerId: z.string().trim().min(1).max(100).optional(),
-    createdFrom: z.string().datetime({ offset: true }).optional(),
-    createdTo: z.string().datetime({ offset: true }).optional(),
+    createdFrom: timestampSchema.optional(),
+    createdTo: timestampSchema.optional(),
     scope: scopeSchema.default({}),
   })
   .superRefine((value, context) => {
@@ -1097,7 +1100,7 @@ export const recordAssumptionInputSchema = z.object({
   confidence: assumptionConfidenceSchema,
   reversible: z.boolean(),
   reversalCost: z.string().trim().min(3).max(2_000),
-  expiresAt: z.string().datetime({ offset: true }).optional(),
+  expiresAt: timestampSchema.optional(),
   scope: scopeSchema.default({}),
   sourceLinks: z.array(z.string().url().max(2_000)).max(20).default([]),
 });
