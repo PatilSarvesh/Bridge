@@ -439,6 +439,10 @@ State transitions are domain commands, not arbitrary update endpoints.
 
 ### 10.1 Question commands
 
+BridgeService opens one tenant transaction per command. The creation workflow checks project access before replay, then applies policy and routing before reuse or creation. Run links, audit events and notifications use the same transaction. The shared project replay helper preserves project-scoped keys and validates legacy records against the requested project.
+
+Ordinary acceptance and protected administrative overrides share the acceptance workflow. The override path requires operator authority, a protected question and the expected version. Both paths persist the human response, decision, audit, notifications and eligible run continuations together. These modules are internal to the application, not new transport entry points.
+
 ```text
 CreateQuestion
 OpenQuestion

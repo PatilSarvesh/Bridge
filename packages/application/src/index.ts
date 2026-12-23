@@ -55,7 +55,6 @@ import type {
   QuestionInboxQuery,
   QuestionAudienceViewQuery,
   QuestionDecisionDigestQuery,
-  QuestionSubmissionDisposition,
   ReplayOutboxEventInput,
   RecordAdapterDiagnosticInput,
   RecordOutboxDeliveryFeedbackInput,
@@ -68,11 +67,9 @@ import {
   ADAPTER_DIAGNOSTIC_HISTORY_LIMIT,
   assertCanApproveArtifact,
   assertCanReviewArtifact,
-  assertCanAccept,
   artifactApprovalStatus,
   assertHuman,
   assertProjectAccess,
-  canAcceptQuestion,
   canReopenQuestion,
   canRequestQuestionClarification,
   questionInboxItem,
@@ -105,7 +102,6 @@ import {
   type QuestionAssignmentHistoryEntry,
   type QuestionComment,
   type QuestionCommentRevision,
-  type QuestionApprovalOverride,
   type QuestionInboxItem,
   type QuestionReview,
   type QuestionRouteSource,
@@ -116,7 +112,6 @@ import {
   type Notification,
   type NotificationPreference,
   type NotificationDeliveryFeedback,
-  type NotificationQuestionContext,
   type Organization,
   type OrganizationAuditEvent,
   type OrganizationMembership,
@@ -155,11 +150,15 @@ import type {
   RunRepository,
 } from "./ports/repository.js";
 
-import { calculateQuestionMatches, findReusableQuestion, type QuestionMatch } from "./questions/matching.js";
-import type { PolicyEvaluation, RoutingResolution } from "./questions/policy-types.js";
+import { acceptAnswerInTransaction, type AcceptanceDependencies } from "./questions/acceptance.js";
+import { createQuestionInTransaction, type QuestionSubmission } from "./questions/creation.js";
+import { calculateQuestionMatches, type QuestionMatch } from "./questions/matching.js";
+import type { PolicyEvaluation, PolicyEvaluationInput, RoutingResolution } from "./questions/policy-types.js";
+import type { AuditMetadata, NotificationDraft, QuestionWorkflowEffects } from "./questions/workflow-effects.js";
+import { projectReplay } from "./shared/project-replay.js";
 import { scopesEqual } from "./shared/matching.js";
 
-export type { DecisionConflict, QuestionMatch };
+export type { DecisionConflict, QuestionMatch, QuestionSubmission };
 
 export type * from "./ports/repository.js";
 export { InMemoryBridgeRepository } from "./adapters/in-memory-repository.js";
@@ -525,15 +524,6 @@ export interface AuditRecord {
   readonly createdAt: string;
 }
 
-interface AuditMetadata {
-  readonly beforeVersion?: number;
-  readonly afterVersion?: number;
-  readonly policyRuleKey?: string;
-  readonly assignmentId?: string;
-  readonly ownerRouteSource?: QuestionRouteSource;
-  readonly reviewerRouteSource?: ReviewerRouteSource;
-}
-
 export interface AuditPage {
   readonly items: readonly AuditRecord[];
   readonly offset: number;
@@ -819,25 +809,6 @@ export interface QuestionDecisionDigest {
   readonly batchAcceptanceAvailable: false;
 }
 
-interface NotificationDraft {
-  readonly type: Notification["type"];
-  readonly title: string;
-  readonly body: string;
-  readonly targetType: Notification["targetType"];
-  readonly targetId: string;
-  readonly recipientRoles?: readonly string[];
-  readonly questionContext?: NotificationQuestionContext;
-}
-
-interface PolicyEvaluationInput {
-  readonly operation: "assumption" | "question";
-  readonly category: string;
-  readonly scope: Scope;
-  readonly declaredRisk: Risk;
-  readonly reversible: boolean;
-  readonly blocking: boolean;
-}
-
 interface ArtifactReviewerResolution {
   readonly reviewerIds: readonly string[];
   readonly routeSource: ArtifactReviewerRouteSource;
@@ -848,10 +819,6 @@ interface ArtifactReviewerResolution {
   readonly requestedReviewerRoles: readonly string[];
   readonly requestedReviewerTeamKeys: readonly string[];
 }
-
-export type QuestionSubmission = Question & {
-  readonly submissionDisposition: QuestionSubmissionDisposition;
-};
 
 type RawArtifactDiffLine = Pick<ArtifactDiffLine, "kind" | "text">;
 
@@ -1121,32 +1088,6 @@ export interface BridgeReadiness {
       readonly message?: string;
     },
   ];
-}
-
-// Preserve old retry keys only when the saved resource belongs to the requested project.
-async function projectReplay<T extends { projectId: string }>(
-  principal: Principal,
-  projectId: string,
-  operation: "run" | "question" | "assumption" | "artifact",
-  clientKey: string,
-  lookup: (key: string) => Promise<T | undefined>,
-) {
-  const key =
-    "v2:" +
-    createHash("sha256")
-      .update(JSON.stringify([operation, principal.organizationId, principal.id, projectId, clientKey]))
-      .digest("hex");
-  const current = await lookup(key);
-  if (current) {
-    if (current.projectId !== projectId) throw new BridgeError("CONFLICT", "Invalid replay scope.", 409);
-    return { idempotencyKey: key, existing: current };
-  }
-  const prefix = operation === "question" ? "" : operation + ":";
-  const legacyKey = prefix + [principal.organizationId, principal.id, clientKey].join(":");
-  const legacy = await lookup(legacyKey);
-  return legacy?.projectId === projectId
-    ? { idempotencyKey: legacyKey, existing: legacy }
-    : { idempotencyKey: key, existing: undefined };
 }
 
 export class BridgeService {
@@ -4044,194 +3985,37 @@ export class BridgeService {
     });
   }
 
+  private questionEffects(): QuestionWorkflowEffects {
+    return {
+      now: this.now,
+      id: this.id,
+      assertSecretSafe: this.assertSecretSafe.bind(this),
+      audit: this.audit.bind(this),
+      notify: this.notify.bind(this),
+    };
+  }
+
   async createQuestion(
     principal: Principal,
     projectId: string,
     input: CreateQuestionInput,
   ): Promise<QuestionSubmission> {
     return this.tenantTransaction(principal, (repository) =>
-      this.createQuestionInTransaction(repository, principal, projectId, input),
-    );
-  }
-
-  private async createQuestionInTransaction(
-    repository: BridgeRepository,
-    principal: Principal,
-    projectId: string,
-    input: CreateQuestionInput,
-  ): Promise<QuestionSubmission> {
-    const project = await this.requireProject(principal, projectId, repository);
-    this.assertSecretSafe("question", input);
-    const requestHash = createHash("sha256").update(JSON.stringify(input)).digest("hex");
-    const { idempotencyKey, existing } = await projectReplay(
-      principal,
-      projectId,
-      "question",
-      input.idempotencyKey,
-      (key) => repository.findIdempotentQuestion(key),
-    );
-    if (existing) {
-      const existingHash = await repository.getIdempotentRequestHash(idempotencyKey);
-      if (existingHash !== requestHash) {
-        this.recordIdempotency("question_submit", "conflict");
-        throw new BridgeError("CONFLICT", "The idempotency key was reused with a different request.", 409);
-      }
-      this.recordIdempotency("question_submit", "replayed");
-      return { ...existing, submissionDisposition: "idempotent_replay" };
-    }
-
-    const policy = await this.evaluateProjectPolicy(repository, projectId, {
-      operation: "question",
-      category: input.category,
-      scope: input.scope,
-      declaredRisk: input.risk,
-      reversible: input.reversible,
-      blocking: input.blocking,
-    });
-    if (policy.action === "protected_approval" && input.fallback) {
-      throw new BridgeError("POLICY_BLOCKED", "Protected questions cannot define an automatic fallback.", 403);
-    }
-
-    const timestamp = this.now().toISOString();
-    const parsedDueAt = input.dueAt === undefined ? undefined : Date.parse(input.dueAt);
-    if (parsedDueAt !== undefined && !Number.isFinite(parsedDueAt)) {
-      throw new BridgeError("VALIDATION_FAILED", "Question dueAt must be a valid timestamp.", 400);
-    }
-    const dueAt = parsedDueAt === undefined ? undefined : new Date(parsedDueAt).toISOString();
-    const routing = await this.resolveQuestionRouting(repository, project, input, policy);
-    const sourceRun = input.runId
-      ? await this.requireLinkableRun(principal, projectId, input.runId, repository)
-      : undefined;
-
-    const effectiveBlocking = input.blocking || ["block", "protected_approval"].includes(policy.action);
-    const reusable = await findReusableQuestion(
-      repository,
-      projectId,
-      input,
-      policy,
-      routing,
-      dueAt,
-      effectiveBlocking,
-    );
-    if (reusable) {
-      await repository.saveIdempotentQuestion(idempotencyKey, reusable.id, requestHash);
-      if (sourceRun) {
-        await this.linkQuestionToRun(repository, principal, sourceRun, reusable, timestamp);
-      }
-      await this.audit(
+      createQuestionInTransaction(
+        {
+          ...this.questionEffects(),
+          requireProject: this.requireProject.bind(this),
+          evaluateProjectPolicy: this.evaluateProjectPolicy.bind(this),
+          resolveQuestionRouting: this.resolveQuestionRouting.bind(this),
+          requireLinkableRun: this.requireLinkableRun.bind(this),
+          recordIdempotency: this.recordIdempotency.bind(this),
+        },
         repository,
         principal,
         projectId,
-        "question.reused",
-        "question",
-        reusable.id,
-        timestamp,
-        policy.policyVersion,
-        undefined,
-        { policyRuleKey: policy.policyRuleKey },
-      );
-      const submissionDisposition = reusable.status === "accepted" ? "reused_accepted" : "reused_pending";
-      this.recordIdempotency("question_submit", submissionDisposition);
-      return { ...reusable, submissionDisposition };
-    }
-
-    const questionId = `qst_${this.id()}`;
-    const initialAssignment: QuestionAssignmentHistoryEntry = {
-      id: `qas_${this.id()}`,
-      kind: "initial",
-      changedById: principal.id,
-      changedByType: principal.type,
-      ownerIds: routing.ownerIds,
-      ownerRoles: routing.ownerRoles,
-      reviewerIds: routing.reviewerIds,
-      reviewerRoles: routing.reviewerRoles,
-      route: routing.explanation,
-      createdAt: timestamp,
-      questionVersion: 1,
-    };
-    const question: Question = {
-      id: questionId,
-      organizationId: principal.organizationId,
-      projectId,
-      ...(input.runId ? { runId: input.runId } : {}),
-      title: input.title,
-      type: input.type,
-      category: input.category,
-      context: input.context,
-      whyItMatters: input.whyItMatters,
-      risk: policy.risk,
-      policyAction: policy.action,
-      policyVersion: policy.policyVersion,
-      policyRuleKey: policy.policyRuleKey,
-      reversible: input.reversible,
-      blocking: effectiveBlocking,
-      ...(dueAt ? { dueAt } : {}),
-      ownerIds: routing.ownerIds,
-      ownerRoles: routing.ownerRoles,
-      requiredOwnerRoles: policy.requiredOwnerRoles,
-      reviewerIds: routing.reviewerIds,
-      reviewerRoles: routing.reviewerRoles,
-      requiredReviewerRoles: policy.requiredReviewerRoles,
-      ...(Object.keys(policy.requiredReviewerQuorum).length > 0
-        ? { requiredReviewerQuorum: policy.requiredReviewerQuorum }
-        : {}),
-      routing: routing.explanation,
-      assignmentHistory: [initialAssignment],
-      options: input.options.map((option) => ({ ...option })),
-      ...((input.relatedLinks ?? []).length > 0
-        ? { relatedLinks: (input.relatedLinks ?? []).map((link): QuestionLink => ({ ...link })) }
-        : {}),
-      ...(input.recommendationKey ? { recommendationKey: input.recommendationKey } : {}),
-      ...(input.fallback !== undefined ? { fallback: input.fallback } : {}),
-      scope: { ...input.scope },
-      createdById: principal.id,
-      createdByType: principal.type,
-      createdAt: timestamp,
-      status: "open",
-      responses: [],
-      reviews: [],
-      comments: [],
-      version: 1,
-    };
-
-    await repository.saveQuestion(question);
-    await repository.saveIdempotentQuestion(idempotencyKey, question.id, requestHash);
-    if (sourceRun) {
-      await this.linkQuestionToRun(repository, principal, sourceRun, question, timestamp);
-    }
-    await this.audit(
-      repository,
-      principal,
-      projectId,
-      "question.created",
-      "question",
-      question.id,
-      timestamp,
-      question.policyVersion,
-      undefined,
-      {
-        policyRuleKey: question.policyRuleKey,
-        assignmentId: initialAssignment.id,
-        ownerRouteSource: question.routing.ownerSource,
-        reviewerRouteSource: question.routing.reviewerSource,
-      },
+        input,
+      ),
     );
-    await this.notify(repository, principal, projectId, [...question.ownerIds, ...question.reviewerIds], {
-      type: "question_assigned",
-      title: "Question needs your review",
-      body: `${principal.displayName} routed “${question.title}” to you.`,
-      targetType: "question",
-      targetId: question.id,
-      recipientRoles: [...question.ownerRoles, ...question.reviewerRoles],
-      questionContext: {
-        id: question.id,
-        status: question.status,
-        risk: question.risk,
-        ownerIds: question.ownerIds,
-      },
-    });
-    this.recordIdempotency("question_submit", "created");
-    return { ...question, submissionDisposition: "created" };
   }
 
   async findQuestionMatches(
@@ -4243,39 +4027,6 @@ export class BridgeService {
       await this.requireProject(principal, projectId, repository);
       return calculateQuestionMatches(repository, projectId, input);
     });
-  }
-
-  private async linkQuestionToRun(
-    repository: BridgeRepository,
-    principal: Principal,
-    run: AgentRun,
-    question: Question,
-    timestamp: string,
-  ): Promise<void> {
-    if (run.questionIds.includes(question.id)) return;
-    const waiting =
-      question.blocking && ["open", "in_discussion"].includes(question.status) && run.status === "running";
-    await repository.saveRun({
-      ...run,
-      status: waiting ? "waiting_for_human" : run.status,
-      questionIds: [...run.questionIds, question.id],
-      updatedAt: timestamp,
-      version: run.version + 1,
-    });
-    if (waiting) {
-      await this.audit(
-        repository,
-        principal,
-        run.projectId,
-        "run.waiting_for_human",
-        "run",
-        run.id,
-        timestamp,
-        question.policyVersion,
-        undefined,
-        { policyRuleKey: question.policyRuleKey },
-      );
-    }
   }
 
   async listQuestions(principal: Principal, projectId: string): Promise<readonly QuestionInboxItem[]> {
@@ -5370,9 +5121,18 @@ export class BridgeService {
     return updatedComment;
   }
 
+  private acceptanceDependencies(): AcceptanceDependencies {
+    return {
+      ...this.questionEffects(),
+      requireQuestion: this.requireQuestion.bind(this),
+      assertProjectOperator: this.assertProjectOperator.bind(this),
+      queueAutomaticRunContinuations: this.queueAutomaticRunContinuations.bind(this),
+    };
+  }
+
   async acceptAnswer(principal: Principal, questionId: string, input: AcceptAnswerInput): Promise<Decision> {
     return this.tenantTransaction(principal, (repository) =>
-      this.acceptAnswerInTransaction(repository, principal, questionId, input),
+      acceptAnswerInTransaction(this.acceptanceDependencies(), repository, principal, questionId, input),
     );
   }
 
@@ -5383,169 +5143,11 @@ export class BridgeService {
   ): Promise<Decision> {
     return this.tenantTransaction(principal, (repository) => {
       const { expectedVersion, reason, ...acceptInput } = input;
-      return this.acceptAnswerInTransaction(repository, principal, questionId, acceptInput, {
+      return acceptAnswerInTransaction(this.acceptanceDependencies(), repository, principal, questionId, acceptInput, {
         expectedVersion,
         reason,
       });
     });
-  }
-
-  private async acceptAnswerInTransaction(
-    repository: BridgeRepository,
-    principal: Principal,
-    questionId: string,
-    input: AcceptAnswerInput,
-    override?: { readonly expectedVersion: number; readonly reason: string },
-  ): Promise<Decision> {
-    const question = await this.requireQuestion(principal, questionId, repository);
-    if (override) {
-      this.assertProjectOperator(principal, "Overriding protected approval", question.projectId);
-      if (question.version !== override.expectedVersion) {
-        throw new BridgeError("CONFLICT", "The question changed after it was read.", 409, {
-          expectedVersion: override.expectedVersion,
-          currentVersion: question.version,
-        });
-      }
-      if (question.risk !== "protected") {
-        throw new BridgeError(
-          "POLICY_BLOCKED",
-          "Administrative approval override is limited to protected questions.",
-          403,
-        );
-      }
-      if (canAcceptQuestion(principal, question)) {
-        throw new BridgeError(
-          "CONFLICT",
-          "Protected approval requirements are already satisfied for this administrator; use ordinary acceptance.",
-          409,
-        );
-      }
-      this.assertSecretSafe("question", { ...input, reason: override.reason });
-    } else {
-      assertCanAccept(principal, question);
-      this.assertSecretSafe("decision", input);
-    }
-    if (!["open", "in_discussion"].includes(question.status)) {
-      throw new BridgeError("CONFLICT", "This question has already been resolved.", 409);
-    }
-
-    const selectedOption = input.optionKey
-      ? question.options.find((option) => option.key === input.optionKey)
-      : undefined;
-    if (input.optionKey && !selectedOption) {
-      throw new BridgeError("VALIDATION_FAILED", "optionKey does not belong to this question.", 422);
-    }
-
-    const timestampDate = this.now();
-    const timestamp = timestampDate.toISOString();
-    const response: QuestionResponse = {
-      id: `rsp_${this.id()}`,
-      questionId,
-      authorId: principal.id,
-      authorType: principal.type,
-      answer: input.answer ?? selectedOption?.label ?? "",
-      rationale: input.rationale,
-      ...(input.optionKey ? { optionKey: input.optionKey } : {}),
-      createdAt: timestamp,
-    };
-    const decision: Decision = {
-      id: `dec_${this.id()}`,
-      organizationId: question.organizationId,
-      projectId: question.projectId,
-      questionId,
-      answer: response.answer,
-      rationale: response.rationale,
-      category: question.category,
-      scope: { ...question.scope },
-      ownerId: principal.id,
-      sourceResponseId: response.id,
-      status: "active",
-      createdAt: timestamp,
-      reviewAt: reviewDateFor(question.risk, timestampDate),
-      version: 1,
-    };
-
-    await repository.saveDecision(decision);
-    await repository.saveQuestion({
-      ...question,
-      status: "accepted",
-      responses: [...question.responses, response],
-      acceptedResponseId: response.id,
-      decisionId: decision.id,
-      ...(override
-        ? {
-            approvalOverride: {
-              changedById: principal.id,
-              changedByType: principal.type,
-              reason: override.reason,
-              createdAt: timestamp,
-              questionVersion: question.version + 1,
-            } satisfies QuestionApprovalOverride,
-          }
-        : {}),
-      version: question.version + 1,
-    });
-    if (override) {
-      await this.audit(
-        repository,
-        principal,
-        question.projectId,
-        "question.approval_overridden",
-        "question",
-        question.id,
-        timestamp,
-        question.policyVersion,
-        override.reason,
-        { policyRuleKey: question.policyRuleKey },
-      );
-    }
-    await this.audit(
-      repository,
-      principal,
-      question.projectId,
-      "decision.accepted",
-      "decision",
-      decision.id,
-      timestamp,
-      question.policyVersion,
-      undefined,
-      { policyRuleKey: question.policyRuleKey },
-    );
-    await this.notify(
-      repository,
-      principal,
-      question.projectId,
-      [
-        question.createdById,
-        ...question.responses.map((response) => response.authorId),
-        ...question.comments.map((comment) => comment.authorId),
-      ],
-      {
-        type: "question_accepted",
-        title: override ? "Question accepted with administrative override" : "Question accepted",
-        body: override
-          ? `${principal.displayName} accepted the decision for “${question.title}” with an audited administrative override.`
-          : `${principal.displayName} accepted the decision for “${question.title}”.`,
-        targetType: "decision",
-        targetId: decision.id,
-        recipientRoles: question.ownerRoles,
-        questionContext: {
-          id: question.id,
-          status: "accepted",
-          risk: question.risk,
-          ownerIds: question.ownerIds,
-        },
-      },
-    );
-    await this.queueAutomaticRunContinuations(
-      repository,
-      principal,
-      question.projectId,
-      question.id,
-      decision.id,
-      timestamp,
-    );
-    return decision;
   }
 
   async listDecisions(
