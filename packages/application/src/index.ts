@@ -145,6 +145,7 @@ import {
 } from "@bridge/observability";
 
 import { detectSecret } from "./content-security.js";
+import { type DecisionConflict, listDecisionConflicts, listDecisions } from "./decisions/queries.js";
 
 import type {
   AuditRepository,
@@ -153,6 +154,12 @@ import type {
   QuestionRepository,
   RunRepository,
 } from "./ports/repository.js";
+
+import { calculateQuestionMatches, findReusableQuestion, type QuestionMatch } from "./questions/matching.js";
+import type { PolicyEvaluation, RoutingResolution } from "./questions/policy-types.js";
+import { scopesEqual } from "./shared/matching.js";
+
+export type { DecisionConflict, QuestionMatch };
 
 export type * from "./ports/repository.js";
 export { InMemoryBridgeRepository } from "./adapters/in-memory-repository.js";
@@ -362,19 +369,6 @@ export interface DecisionImpactLink {
 export interface DecisionLifecycleChange {
   readonly decision: Decision;
   readonly impact: DecisionLifecycleImpact;
-}
-
-export interface DecisionConflict {
-  readonly id: string;
-  readonly category: string;
-  readonly confidence: "high" | "medium";
-  readonly scopeRelation: "exact" | "ancestor_descendant" | "partial";
-  readonly overlappingFields: readonly (keyof Scope)[];
-  readonly signals: readonly ("different answers in exact scope" | "opposing language")[];
-  readonly left: Pick<Decision, "id" | "answer" | "rationale" | "scope" | "ownerId" | "createdAt" | "version">;
-  readonly right: Pick<Decision, "id" | "answer" | "rationale" | "scope" | "ownerId" | "createdAt" | "version">;
-  readonly advisory: true;
-  readonly humanResolutionRequired: true;
 }
 
 export interface AssumptionExpiryCycleResult {
@@ -778,19 +772,6 @@ function calculateAnalyticsCohort(runs: readonly AgentRun[], source: AnalyticsSo
   };
 }
 
-export interface QuestionMatch {
-  readonly questionId: string;
-  readonly title: string;
-  readonly category: string;
-  readonly status: Question["status"];
-  readonly decisionId?: string;
-  readonly scope: Scope;
-  readonly score: number;
-  readonly matchKind: "exact" | "related";
-  readonly reasons: readonly string[];
-  readonly createdAt: string;
-}
-
 export interface QuestionAudienceView {
   readonly questionId: string;
   readonly questionVersion: number;
@@ -855,24 +836,6 @@ interface PolicyEvaluationInput {
   readonly declaredRisk: Risk;
   readonly reversible: boolean;
   readonly blocking: boolean;
-}
-
-interface PolicyEvaluation {
-  readonly action: PolicyAction;
-  readonly risk: Risk;
-  readonly policyVersion: number;
-  readonly policyRuleKey: string;
-  readonly requiredOwnerRoles: readonly string[];
-  readonly requiredReviewerRoles: readonly string[];
-  readonly requiredReviewerQuorum: Readonly<Record<string, number>>;
-}
-
-interface RoutingResolution {
-  readonly ownerIds: readonly string[];
-  readonly ownerRoles: readonly string[];
-  readonly reviewerIds: readonly string[];
-  readonly reviewerRoles: readonly string[];
-  readonly explanation: QuestionRoutingExplanation;
 }
 
 interface ArtifactReviewerResolution {
@@ -3718,7 +3681,7 @@ export class BridgeService {
       (decision) =>
         decision.status === "active" &&
         decision.category.toLowerCase() === input.category.toLowerCase() &&
-        this.scopesEqual(decision.scope, input.scope),
+        scopesEqual(decision.scope, input.scope),
     );
     const duplicateDecision = exactScopeDecisions.find(
       (decision) => this.normalizePremise(decision.answer) === this.normalizePremise(input.statement),
@@ -4008,7 +3971,7 @@ export class BridgeService {
           (decision) =>
             decision.status === "active" &&
             decision.category.toLowerCase() === assumption.category.toLowerCase() &&
-            this.scopesEqual(decision.scope, assumption.scope),
+            scopesEqual(decision.scope, assumption.scope),
         );
         const duplicateDecision = exactScopeDecisions.find(
           (decision) => this.normalizePremise(decision.answer) === this.normalizePremise(assumption.statement),
@@ -4141,7 +4104,7 @@ export class BridgeService {
       : undefined;
 
     const effectiveBlocking = input.blocking || ["block", "protected_approval"].includes(policy.action);
-    const reusable = await this.findReusableQuestion(
+    const reusable = await findReusableQuestion(
       repository,
       projectId,
       input,
@@ -4278,137 +4241,8 @@ export class BridgeService {
   ): Promise<readonly QuestionMatch[]> {
     return this.tenantTransaction(principal, async (repository) => {
       await this.requireProject(principal, projectId, repository);
-      return this.calculateQuestionMatches(repository, projectId, input);
+      return calculateQuestionMatches(repository, projectId, input);
     });
-  }
-
-  private async calculateQuestionMatches(
-    repository: BridgeRepository,
-    projectId: string,
-    input: FindQuestionMatchesInput,
-  ): Promise<readonly QuestionMatch[]> {
-    const questions = await repository.searchQuestionMatchCandidates(projectId, input);
-    const matches: QuestionMatch[] = [];
-    for (const question of questions) {
-      if (!["open", "in_discussion", "accepted"].includes(question.status)) continue;
-      if (question.status === "accepted") {
-        const decision = question.decisionId ? await repository.getDecision(question.decisionId) : undefined;
-        if (!decision || decision.status !== "active") continue;
-      }
-
-      const titleSimilarity = Math.max(
-        this.tokenSimilarity(input.title, question.title),
-        this.trigramSimilarity(input.title, question.title),
-      );
-      const contextSimilarity = Math.max(
-        this.tokenSimilarity(input.context, question.context),
-        this.trigramSimilarity(input.context, question.context),
-      );
-      const sameCategory = this.normalizeQuestionText(input.category) === this.normalizeQuestionText(question.category);
-      const sameType = input.type === question.type;
-      const sameScope = this.scopesEqual(input.scope, question.scope);
-      const exact =
-        sameCategory &&
-        sameType &&
-        sameScope &&
-        this.normalizeQuestionText(input.title) === this.normalizeQuestionText(question.title) &&
-        this.normalizeQuestionText(input.context) === this.normalizeQuestionText(question.context);
-      const score = exact
-        ? 100
-        : Math.round(
-            (titleSimilarity * 0.4 +
-              contextSimilarity * 0.25 +
-              (sameCategory ? 0.15 : 0) +
-              (sameType ? 0.1 : 0) +
-              (sameScope ? 0.1 : 0)) *
-              100,
-          );
-      if (!exact && score < 40) continue;
-
-      const reasons = [
-        ...(exact ? ["same normalized question and scope"] : []),
-        ...(sameCategory ? ["same category"] : []),
-        ...(sameType ? ["same question type"] : []),
-        ...(sameScope ? ["same scope"] : []),
-        ...(titleSimilarity >= 0.5 && !exact ? ["similar title"] : []),
-        ...(contextSimilarity >= 0.4 && !exact ? ["similar context"] : []),
-        ...(question.status === "accepted" ? ["already has an active accepted decision"] : []),
-      ];
-      matches.push({
-        questionId: question.id,
-        title: question.title,
-        category: question.category,
-        status: question.status,
-        ...(question.decisionId ? { decisionId: question.decisionId } : {}),
-        scope: { ...question.scope },
-        score,
-        matchKind: exact ? "exact" : "related",
-        reasons,
-        createdAt: question.createdAt,
-      });
-    }
-
-    return matches
-      .sort(
-        (left, right) =>
-          Number(right.matchKind === "exact") - Number(left.matchKind === "exact") ||
-          Number(right.status === "accepted") - Number(left.status === "accepted") ||
-          right.score - left.score ||
-          right.createdAt.localeCompare(left.createdAt),
-      )
-      .slice(0, input.maxItems);
-  }
-
-  private async findReusableQuestion(
-    repository: BridgeRepository,
-    projectId: string,
-    input: CreateQuestionInput,
-    policy: PolicyEvaluation,
-    routing: RoutingResolution,
-    dueAt: string | undefined,
-    effectiveBlocking: boolean,
-  ): Promise<Question | undefined> {
-    const questions = await repository.listQuestions(projectId);
-    const candidates = questions.filter(
-      (question) =>
-        ["open", "in_discussion", "accepted"].includes(question.status) &&
-        question.type === input.type &&
-        this.normalizeQuestionText(question.category) === this.normalizeQuestionText(input.category) &&
-        this.normalizeQuestionText(question.title) === this.normalizeQuestionText(input.title) &&
-        this.normalizeQuestionText(question.context) === this.normalizeQuestionText(input.context) &&
-        this.scopesEqual(question.scope, input.scope) &&
-        question.risk === policy.risk &&
-        question.policyAction === policy.action &&
-        question.reversible === input.reversible &&
-        question.blocking === effectiveBlocking &&
-        question.dueAt === dueAt &&
-        JSON.stringify([...question.ownerIds].sort()) === JSON.stringify([...routing.ownerIds].sort()) &&
-        JSON.stringify([...question.ownerRoles].map(normalizeRoleName).filter(Boolean).sort()) ===
-          JSON.stringify([...routing.ownerRoles].sort()) &&
-        JSON.stringify([...(question.reviewerIds ?? [])].sort()) === JSON.stringify([...routing.reviewerIds].sort()) &&
-        JSON.stringify([...(question.reviewerRoles ?? [])].map(normalizeRoleName).filter(Boolean).sort()) ===
-          JSON.stringify([...routing.reviewerRoles].sort()) &&
-        JSON.stringify([...question.requiredOwnerRoles].map(normalizeRoleName).filter(Boolean).sort()) ===
-          JSON.stringify([...policy.requiredOwnerRoles].sort()) &&
-        JSON.stringify([...question.requiredReviewerRoles].map(normalizeRoleName).filter(Boolean).sort()) ===
-          JSON.stringify([...policy.requiredReviewerRoles].sort()) &&
-        JSON.stringify(
-          Object.entries(question.requiredReviewerQuorum ?? {}).sort(([left], [right]) => left.localeCompare(right)),
-        ) ===
-          JSON.stringify(
-            Object.entries(policy.requiredReviewerQuorum).sort(([left], [right]) => left.localeCompare(right)),
-          ),
-    );
-    for (const question of candidates.sort(
-      (left, right) =>
-        Number(right.status === "accepted") - Number(left.status === "accepted") ||
-        right.createdAt.localeCompare(left.createdAt),
-    )) {
-      if (question.status !== "accepted") return question;
-      const decision = question.decisionId ? await repository.getDecision(question.decisionId) : undefined;
-      if (decision?.status === "active") return question;
-    }
-    return undefined;
   }
 
   private async linkQuestionToRun(
@@ -4442,39 +4276,6 @@ export class BridgeService {
         { policyRuleKey: question.policyRuleKey },
       );
     }
-  }
-
-  private normalizeQuestionText(value: string): string {
-    return value
-      .normalize("NFKC")
-      .toLocaleLowerCase("en")
-      .replace(/[^\p{L}\p{N}]+/gu, " ")
-      .trim();
-  }
-
-  private tokenSimilarity(left: string, right: string): number {
-    const leftTokens = new Set(this.normalizeQuestionText(left).split(" ").filter(Boolean));
-    const rightTokens = new Set(this.normalizeQuestionText(right).split(" ").filter(Boolean));
-    if (leftTokens.size === 0 || rightTokens.size === 0) return 0;
-    const intersection = [...leftTokens].filter((token) => rightTokens.has(token)).length;
-    const union = new Set([...leftTokens, ...rightTokens]).size;
-    return intersection / union;
-  }
-
-  private trigramSimilarity(left: string, right: string): number {
-    const trigrams = (value: string): Set<string> => {
-      const normalized = `  ${this.normalizeQuestionText(value)} `;
-      const characters = Array.from(normalized);
-      if (characters.length <= 3) return new Set([normalized]);
-      return new Set(
-        Array.from({ length: characters.length - 2 }, (_, index) => characters.slice(index, index + 3).join("")),
-      );
-    };
-    const leftTrigrams = trigrams(left);
-    const rightTrigrams = trigrams(right);
-    if (leftTrigrams.size === 0 || rightTrigrams.size === 0) return 0;
-    const overlap = [...leftTrigrams].filter((trigram) => rightTrigrams.has(trigram)).length;
-    return (2 * overlap) / (leftTrigrams.size + rightTrigrams.size);
   }
 
   async listQuestions(principal: Principal, projectId: string): Promise<readonly QuestionInboxItem[]> {
@@ -5754,23 +5555,7 @@ export class BridgeService {
   ): Promise<readonly Decision[]> {
     return this.tenantTransaction(principal, async (repository) => {
       await this.requireProject(principal, projectId, repository);
-      const category = query.category?.toLocaleLowerCase("en");
-      const scopeEntries = Object.entries(query.scope).filter((entry): entry is [keyof Scope, string] =>
-        Boolean(entry[1]),
-      );
-      const candidates = query.search
-        ? await repository.searchDecisions(projectId, query.search)
-        : await repository.listDecisions(projectId);
-      return candidates.filter((decision) => {
-        if (query.status ? decision.status !== query.status : !query.includeHistory && decision.status !== "active") {
-          return false;
-        }
-        if (category && decision.category.toLocaleLowerCase("en") !== category) return false;
-        if (query.ownerId && decision.ownerId !== query.ownerId) return false;
-        if (query.createdFrom && Date.parse(decision.createdAt) < Date.parse(query.createdFrom)) return false;
-        if (query.createdTo && Date.parse(decision.createdAt) > Date.parse(query.createdTo)) return false;
-        return scopeEntries.every(([key, value]) => decision.scope[key] === value);
-      });
+      return listDecisions(repository, projectId, query);
     });
   }
 
@@ -5781,91 +5566,7 @@ export class BridgeService {
   ): Promise<readonly DecisionConflict[]> {
     return this.tenantTransaction(principal, async (repository) => {
       await this.requireProject(principal, projectId, repository);
-      const normalizedCategory = query.category?.normalize("NFKC").toLocaleLowerCase("en");
-      const decisions = (await repository.listDecisions(projectId))
-        .filter(
-          (decision) =>
-            decision.status === "active" &&
-            (!normalizedCategory ||
-              decision.category.normalize("NFKC").toLocaleLowerCase("en") === normalizedCategory) &&
-            this.scopesOverlap(decision.scope, query.scope),
-        )
-        .sort((left, right) => left.id.localeCompare(right.id));
-      const conflicts: DecisionConflict[] = [];
-      for (let leftIndex = 0; leftIndex < decisions.length; leftIndex += 1) {
-        const left = decisions[leftIndex]!;
-        for (let rightIndex = leftIndex + 1; rightIndex < decisions.length; rightIndex += 1) {
-          const right = decisions[rightIndex]!;
-          if (
-            left.category.normalize("NFKC").toLocaleLowerCase("en") !==
-              right.category.normalize("NFKC").toLocaleLowerCase("en") ||
-            !this.scopesOverlap(left.scope, right.scope) ||
-            this.normalizeQuestionText(left.answer) === this.normalizeQuestionText(right.answer)
-          )
-            continue;
-          const opposingLanguage = this.answersUseOpposingLanguage(left.answer, right.answer);
-          const exactScope = this.scopesEqual(left.scope, right.scope);
-          if (!exactScope && !opposingLanguage) continue;
-          const signals: DecisionConflict["signals"] = [
-            ...(exactScope ? ["different answers in exact scope" as const] : []),
-            ...(opposingLanguage ? ["opposing language" as const] : []),
-          ];
-          const leftScopeEntries = Object.entries(left.scope).filter((entry): entry is [keyof Scope, string] =>
-            Boolean(entry[1]),
-          );
-          const rightScopeEntries = Object.entries(right.scope).filter((entry): entry is [keyof Scope, string] =>
-            Boolean(entry[1]),
-          );
-          const leftContainsRight = rightScopeEntries.every(([key, value]) => left.scope[key] === value);
-          const rightContainsLeft = leftScopeEntries.every(([key, value]) => right.scope[key] === value);
-          const pairIds = [left.id, right.id].sort((a, b) => a.localeCompare(b));
-          conflicts.push({
-            id: `dcf_${createHash("sha256")
-              .update(`${projectId}\u0000${pairIds.join("\u0000")}`)
-              .digest("hex")
-              .slice(0, 24)}`,
-            category: left.category,
-            confidence: opposingLanguage && exactScope ? "high" : "medium",
-            scopeRelation: exactScope
-              ? "exact"
-              : leftContainsRight || rightContainsLeft
-                ? "ancestor_descendant"
-                : "partial",
-            overlappingFields: leftScopeEntries
-              .filter(([key, value]) => right.scope[key] === value)
-              .map(([key]) => key),
-            signals,
-            left: {
-              id: left.id,
-              answer: left.answer,
-              rationale: left.rationale,
-              scope: { ...left.scope },
-              ownerId: left.ownerId,
-              createdAt: left.createdAt,
-              version: left.version,
-            },
-            right: {
-              id: right.id,
-              answer: right.answer,
-              rationale: right.rationale,
-              scope: { ...right.scope },
-              ownerId: right.ownerId,
-              createdAt: right.createdAt,
-              version: right.version,
-            },
-            advisory: true,
-            humanResolutionRequired: true,
-          });
-        }
-      }
-      return conflicts
-        .sort(
-          (left, right) =>
-            Number(right.confidence === "high") - Number(left.confidence === "high") ||
-            right.signals.length - left.signals.length ||
-            left.id.localeCompare(right.id),
-        )
-        .slice(0, query.maxItems);
+      return listDecisionConflicts(repository, projectId, query);
     });
   }
 
@@ -5929,7 +5630,7 @@ export class BridgeService {
         replacement.projectId !== decision.projectId ||
         replacement.status !== "active" ||
         replacement.category !== decision.category ||
-        !this.scopesEqual(replacement.scope, decision.scope)
+        !scopesEqual(replacement.scope, decision.scope)
       ) {
         throw new BridgeError(
           "VALIDATION_FAILED",
@@ -6934,12 +6635,6 @@ export class BridgeService {
     return expired;
   }
 
-  private scopesEqual(left: Scope, right: Scope): boolean {
-    return (["repository", "component", "branch", "environment", "workItem"] as const).every(
-      (key) => left[key] === right[key],
-    );
-  }
-
   private async calculateDecisionImpact(
     repository: BridgeRepository,
     decision: Decision,
@@ -7291,36 +6986,6 @@ export class BridgeService {
       maxDepthReached: Math.max(...impactNodes.map((node) => node.depth)),
       truncated,
     };
-  }
-
-  private scopesOverlap(left: Scope, right: Scope): boolean {
-    return (["repository", "component", "branch", "environment", "workItem"] as const).every(
-      (key) => !left[key] || !right[key] || left[key] === right[key],
-    );
-  }
-
-  private answersUseOpposingLanguage(left: string, right: string): boolean {
-    const normalize = (value: string) => ` ${this.normalizeQuestionText(value)} `;
-    const leftText = normalize(left);
-    const rightText = normalize(right);
-    const opposingPairs = [
-      ["enable", "disable"],
-      ["enabled", "disabled"],
-      ["allow", "deny"],
-      ["allowed", "denied"],
-      ["required", "optional"],
-      ["always", "never"],
-      ["retain", "delete"],
-      ["include", "exclude"],
-      ["synchronous", "asynchronous"],
-      ["sync", "async"],
-    ] as const;
-    const has = (text: string, phrase: string) => text.includes(` ${phrase} `);
-    return opposingPairs.some(
-      ([affirmative, negative]) =>
-        (has(leftText, affirmative) && has(rightText, negative)) ||
-        (has(leftText, negative) && has(rightText, affirmative)),
-    );
   }
 
   private normalizePremise(value: string): string {
