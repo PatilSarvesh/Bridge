@@ -133,7 +133,6 @@ import {
   type RepositoryRecord,
   type ReviewerRouteSource,
   type ServiceCredential,
-  type ServiceTokenResolution,
 } from "@bridge/domain";
 import {
   type BridgeSecretContentType,
@@ -143,165 +142,27 @@ import {
   createCorrelationId,
   currentCorrelationContext,
   currentCorrelationId,
-  runWithCorrelationContextIfAbsent,
 } from "@bridge/observability";
 
 import { detectSecret } from "./content-security.js";
+import { type DecisionConflict, listDecisionConflicts, listDecisions } from "./decisions/queries.js";
 
-export interface RepositoryTransactionContext {
-  readonly organizationId?: string;
-  readonly maintenance?: boolean;
-}
+import type {
+  AuditRepository,
+  BridgeRepository,
+  ProjectRepository,
+  QuestionRepository,
+  RunRepository,
+} from "./ports/repository.js";
 
-export interface BridgeRepository {
-  checkHealth(): Promise<{ readonly backend: string }>;
-  transaction<T>(
-    work: (repository: BridgeRepository) => Promise<T>,
-    context?: RepositoryTransactionContext,
-  ): Promise<T>;
-  getOrganizationByExternalId(externalIdentityProviderId: string): Promise<Organization | undefined>;
-  listOrganizations(): Promise<readonly Organization[]>;
-  saveOrganization(organization: Organization): Promise<void>;
-  getPrincipalIdentityByOidc(issuer: string, subject: string): Promise<PrincipalIdentity | undefined>;
-  getPrincipalIdentity(principalId: string): Promise<PrincipalIdentity | undefined>;
-  savePrincipalIdentity(identity: PrincipalIdentity): Promise<void>;
-  getServiceCredential(serviceCredentialId: string): Promise<ServiceCredential | undefined>;
-  getServiceCredentialByTokenHash(tokenHash: string): Promise<ServiceCredential | undefined>;
-  listServiceCredentials(organizationId: string): Promise<readonly ServiceCredential[]>;
-  saveServiceCredential(credential: ServiceCredential): Promise<void>;
-  revokeServiceCredential(credential: ServiceCredential, expectedVersion?: number): Promise<boolean>;
-  rotateServiceCredential(credential: ServiceCredential, expectedVersion?: number): Promise<boolean>;
-  getOrganizationMembership(organizationId: string, principalId: string): Promise<OrganizationMembership | undefined>;
-  listOrganizationMemberships(organizationId: string): Promise<readonly OrganizationMembership[]>;
-  saveOrganizationMembership(membership: OrganizationMembership, expectedVersion?: number): Promise<boolean>;
-  getDirectoryGroup(groupId: string): Promise<DirectoryGroup | undefined>;
-  listDirectoryGroups(organizationId: string): Promise<readonly DirectoryGroup[]>;
-  saveDirectoryGroup(group: DirectoryGroup, expectedVersion?: number): Promise<boolean>;
-  listDirectoryGroupMembers(groupId: string): Promise<readonly DirectoryGroupMember[]>;
-  listDirectoryGroupMembersForPrincipal(
-    organizationId: string,
-    principalId: string,
-  ): Promise<readonly DirectoryGroupMember[]>;
-  saveDirectoryGroupMember(member: DirectoryGroupMember, expectedVersion?: number): Promise<boolean>;
-  listProjectMemberships(organizationId: string, principalId: string): Promise<readonly ProjectMembership[]>;
-  saveProjectMembership(membership: ProjectMembership, expectedVersion?: number): Promise<boolean>;
-  resolveOidcPrincipal(identity: {
-    readonly issuer: string;
-    readonly subject: string;
-    readonly organizationExternalId: string;
-  }): Promise<Principal | undefined>;
-  resolveServiceToken(tokenHash: string): Promise<ServiceTokenResolution | undefined>;
-  listOrganizationPrincipals(organizationId: string): Promise<readonly Principal[]>;
-  getProject(projectId: string): Promise<Project | undefined>;
-  listProjects(organizationId: string): Promise<readonly Project[]>;
-  saveProject(project: Project): Promise<void>;
-  getRepositoryRecord(repositoryId: string): Promise<RepositoryRecord | undefined>;
-  listProjectRepositories(projectId: string): Promise<readonly RepositoryRecord[]>;
-  saveRepositoryRecord(repository: RepositoryRecord): Promise<void>;
-  getGithubPullRequest(pullRequestId: string): Promise<GithubPullRequestContext | undefined>;
-  listGithubPullRequests(projectId: string): Promise<readonly GithubPullRequestContext[]>;
-  saveGithubPullRequest(pullRequest: GithubPullRequestContext, expectedVersion?: number): Promise<boolean>;
-  getGithubIssue(issueId: string): Promise<GithubIssueWorkItem | undefined>;
-  listGithubIssues(projectId: string): Promise<readonly GithubIssueWorkItem[]>;
-  saveGithubIssue(issue: GithubIssueWorkItem, expectedVersion?: number): Promise<boolean>;
-  getProjectOwnershipConfiguration(projectId: string): Promise<ProjectOwnershipConfiguration | undefined>;
-  saveProjectOwnershipConfiguration(
-    configuration: ProjectOwnershipConfiguration,
-    expectedVersion: number,
-  ): Promise<boolean>;
-  getProjectPolicyConfiguration(projectId: string): Promise<ProjectPolicyConfiguration | undefined>;
-  saveProjectPolicyConfiguration(configuration: ProjectPolicyConfiguration, expectedVersion: number): Promise<boolean>;
-  getRun(runId: string): Promise<AgentRun | undefined>;
-  listRuns(projectId: string): Promise<readonly AgentRun[]>;
-  saveRun(run: AgentRun): Promise<void>;
-  listAdapterDiagnostics(projectId: string): Promise<readonly AdapterDiagnostic[]>;
-  saveAdapterDiagnostic(diagnostic: AdapterDiagnostic): Promise<void>;
-  findIdempotentRun(key: string): Promise<AgentRun | undefined>;
-  getIdempotentRunRequestHash(key: string): Promise<string | undefined>;
-  saveIdempotentRun(key: string, runId: string, requestHash: string): Promise<void>;
-  getRunContinuationKey(runId: string): Promise<string | undefined>;
-  getRunVendorSessionId(runId: string): Promise<string | undefined>;
-  saveRunContinuationKey(runId: string, resumeContextKey: string, vendorSessionId?: string): Promise<void>;
-  getAssumption(assumptionId: string): Promise<Assumption | undefined>;
-  listAssumptions(projectId: string): Promise<readonly Assumption[]>;
-  saveAssumption(assumption: Assumption): Promise<void>;
-  findIdempotentAssumption(key: string): Promise<Assumption | undefined>;
-  getIdempotentAssumptionRequestHash(key: string): Promise<string | undefined>;
-  saveIdempotentAssumption(key: string, assumptionId: string, requestHash: string): Promise<void>;
-  getQuestion(questionId: string): Promise<Question | undefined>;
-  listQuestions(projectId: string): Promise<readonly Question[]>;
-  searchQuestionMatchCandidates(projectId: string, query: QuestionMatchCandidateQuery): Promise<readonly Question[]>;
-  saveQuestion(question: Question): Promise<void>;
-  findIdempotentQuestion(key: string): Promise<Question | undefined>;
-  saveIdempotentQuestion(key: string, questionId: string, requestHash: string): Promise<void>;
-  getIdempotentRequestHash(key: string): Promise<string | undefined>;
-  getDecision(decisionId: string): Promise<Decision | undefined>;
-  listDecisions(projectId: string): Promise<readonly Decision[]>;
-  searchDecisions(projectId: string, search: string): Promise<readonly Decision[]>;
-  saveDecision(decision: Decision): Promise<void>;
-  getArtifact(artifactId: string): Promise<Artifact | undefined>;
-  getArtifactByVersionId(versionId: string): Promise<Artifact | undefined>;
-  listArtifacts(projectId: string): Promise<readonly Artifact[]>;
-  saveArtifact(artifact: Artifact): Promise<void>;
-  getIdempotentArtifactVersionId(key: string): Promise<string | undefined>;
-  getIdempotentArtifactRequestHash(key: string): Promise<string | undefined>;
-  saveIdempotentArtifactVersion(key: string, versionId: string, requestHash: string): Promise<void>;
-  saveContextSnapshot(snapshot: ContextSnapshot): Promise<void>;
-  listContextSnapshots(projectId: string): Promise<readonly ContextSnapshot[]>;
-  saveAuditEvent(event: AuditEvent): Promise<void>;
-  listAuditEvents(projectId: string): Promise<readonly AuditEvent[]>;
-  saveOrganizationAuditEvent(event: OrganizationAuditEvent): Promise<void>;
-  listOrganizationAuditEvents(organizationId: string): Promise<readonly OrganizationAuditEvent[]>;
-  getNotification(notificationId: string): Promise<Notification | undefined>;
-  listNotifications(
-    organizationId: string,
-    recipientId: string,
-    projectId?: string,
-    unreadOnly?: boolean,
-  ): Promise<readonly Notification[]>;
-  saveNotification(notification: Notification): Promise<void>;
-  getNotificationPreference(
-    organizationId: string,
-    principalId: string,
-    channel: NotificationPreference["channel"],
-  ): Promise<NotificationPreference | undefined>;
-  listNotificationPreferences(organizationId: string, principalId: string): Promise<readonly NotificationPreference[]>;
-  saveNotificationPreference(preference: NotificationPreference): Promise<void>;
-  listOutboxEvents(projectId?: string): Promise<readonly OutboxEvent[]>;
-  getOutboxEvent(eventId: string): Promise<OutboxEvent | undefined>;
-  saveOutboxEvent(event: OutboxEvent): Promise<void>;
-  listOutboxDeliveries(projectId: string): Promise<readonly OutboxDelivery[]>;
-  listOutboxDeliveriesByProviderMessageId(
-    projectId: string,
-    channel: OutboxDelivery["channel"],
-    providerMessageId: string,
-  ): Promise<readonly OutboxDelivery[]>;
-  getOutboxDelivery(eventId: string, channel: OutboxDelivery["channel"]): Promise<OutboxDelivery | undefined>;
-  saveOutboxDelivery(delivery: OutboxDelivery): Promise<void>;
-  claimOutboxEvents(now: string, limit: number): Promise<readonly OutboxEvent[]>;
-  completeOutboxEvent(eventId: string, processedAt: string): Promise<void>;
-  failOutboxEvent(eventId: string, lastError: string, availableAt: string, deadLetter: boolean): Promise<void>;
-}
+import { calculateQuestionMatches, findReusableQuestion, type QuestionMatch } from "./questions/matching.js";
+import type { PolicyEvaluation, RoutingResolution } from "./questions/policy-types.js";
+import { scopesEqual } from "./shared/matching.js";
 
-interface IdempotencyRecord {
-  readonly questionId: string;
-  readonly requestHash: string;
-}
+export type { DecisionConflict, QuestionMatch };
 
-interface ArtifactIdempotencyRecord {
-  readonly versionId: string;
-  readonly requestHash: string;
-}
-
-interface RunIdempotencyRecord {
-  readonly runId: string;
-  readonly requestHash: string;
-}
-
-interface AssumptionIdempotencyRecord {
-  readonly assumptionId: string;
-  readonly requestHash: string;
-}
+export type * from "./ports/repository.js";
+export { InMemoryBridgeRepository } from "./adapters/in-memory-repository.js";
 
 export interface ArtifactPublication {
   readonly artifact: Artifact;
@@ -508,19 +369,6 @@ export interface DecisionImpactLink {
 export interface DecisionLifecycleChange {
   readonly decision: Decision;
   readonly impact: DecisionLifecycleImpact;
-}
-
-export interface DecisionConflict {
-  readonly id: string;
-  readonly category: string;
-  readonly confidence: "high" | "medium";
-  readonly scopeRelation: "exact" | "ancestor_descendant" | "partial";
-  readonly overlappingFields: readonly (keyof Scope)[];
-  readonly signals: readonly ("different answers in exact scope" | "opposing language")[];
-  readonly left: Pick<Decision, "id" | "answer" | "rationale" | "scope" | "ownerId" | "createdAt" | "version">;
-  readonly right: Pick<Decision, "id" | "answer" | "rationale" | "scope" | "ownerId" | "createdAt" | "version">;
-  readonly advisory: true;
-  readonly humanResolutionRequired: true;
 }
 
 export interface AssumptionExpiryCycleResult {
@@ -924,24 +772,6 @@ function calculateAnalyticsCohort(runs: readonly AgentRun[], source: AnalyticsSo
   };
 }
 
-export interface QuestionMatch {
-  readonly questionId: string;
-  readonly title: string;
-  readonly category: string;
-  readonly status: Question["status"];
-  readonly decisionId?: string;
-  readonly scope: Scope;
-  readonly score: number;
-  readonly matchKind: "exact" | "related";
-  readonly reasons: readonly string[];
-  readonly createdAt: string;
-}
-
-export interface QuestionMatchCandidateQuery {
-  readonly title: string;
-  readonly context: string;
-}
-
 export interface QuestionAudienceView {
   readonly questionId: string;
   readonly questionVersion: number;
@@ -1006,24 +836,6 @@ interface PolicyEvaluationInput {
   readonly declaredRisk: Risk;
   readonly reversible: boolean;
   readonly blocking: boolean;
-}
-
-interface PolicyEvaluation {
-  readonly action: PolicyAction;
-  readonly risk: Risk;
-  readonly policyVersion: number;
-  readonly policyRuleKey: string;
-  readonly requiredOwnerRoles: readonly string[];
-  readonly requiredReviewerRoles: readonly string[];
-  readonly requiredReviewerQuorum: Readonly<Record<string, number>>;
-}
-
-interface RoutingResolution {
-  readonly ownerIds: readonly string[];
-  readonly ownerRoles: readonly string[];
-  readonly reviewerIds: readonly string[];
-  readonly reviewerRoles: readonly string[];
-  readonly explanation: QuestionRoutingExplanation;
 }
 
 interface ArtifactReviewerResolution {
@@ -1288,844 +1100,6 @@ function buildArtifactVersionDiff(
     truncated: totalLines > lines.length,
     totalLines,
   };
-}
-
-export class InMemoryBridgeRepository implements BridgeRepository {
-  private readonly organizations = new Map<string, Organization>();
-  private readonly principalIdentities = new Map<string, PrincipalIdentity>();
-  private readonly serviceCredentials = new Map<string, ServiceCredential>();
-  private readonly organizationMemberships = new Map<string, OrganizationMembership>();
-  private readonly directoryGroups = new Map<string, DirectoryGroup>();
-  private readonly directoryGroupMembers = new Map<string, DirectoryGroupMember>();
-  private readonly projectMemberships = new Map<string, ProjectMembership>();
-  private readonly projects = new Map<string, Project>();
-  private readonly repositoryRecords = new Map<string, RepositoryRecord>();
-  private readonly githubPullRequests = new Map<string, GithubPullRequestContext>();
-  private readonly githubIssues = new Map<string, GithubIssueWorkItem>();
-  private readonly projectOwnershipConfigurations = new Map<string, ProjectOwnershipConfiguration>();
-  private readonly projectPolicyConfigurations = new Map<string, ProjectPolicyConfiguration>();
-  private readonly runs = new Map<string, AgentRun>();
-  private readonly adapterDiagnostics = new Map<string, AdapterDiagnostic>();
-  private readonly assumptions = new Map<string, Assumption>();
-  private readonly questions = new Map<string, Question>();
-  private readonly decisions = new Map<string, Decision>();
-  private readonly artifacts = new Map<string, Artifact>();
-  private readonly contextSnapshots = new Map<string, ContextSnapshot>();
-  private readonly auditEvents = new Map<string, AuditEvent>();
-  private readonly organizationAuditEvents = new Map<string, OrganizationAuditEvent>();
-  private readonly notifications = new Map<string, Notification>();
-  private readonly notificationPreferences = new Map<string, NotificationPreference>();
-  private readonly outboxEvents = new Map<string, OutboxEvent>();
-  private readonly outboxDeliveries = new Map<string, OutboxDelivery>();
-  private readonly idempotency = new Map<string, IdempotencyRecord>();
-  private readonly artifactIdempotency = new Map<string, ArtifactIdempotencyRecord>();
-  private readonly runIdempotency = new Map<string, RunIdempotencyRecord>();
-  private readonly assumptionIdempotency = new Map<string, AssumptionIdempotencyRecord>();
-  private readonly runContinuationKeys = new Map<string, string>();
-  private readonly runVendorSessionIds = new Map<string, string>();
-  private transactionTail: Promise<void> = Promise.resolve();
-
-  constructor(
-    private readonly metrics?: BridgeMetrics,
-    private readonly now: () => Date = () => new Date(),
-  ) {}
-
-  async checkHealth(): Promise<{ readonly backend: string }> {
-    return { backend: "memory" };
-  }
-
-  async transaction<T>(
-    work: (repository: BridgeRepository) => Promise<T>,
-    _context?: RepositoryTransactionContext,
-  ): Promise<T> {
-    if (!currentCorrelationId()) {
-      return runWithCorrelationContextIfAbsent("application", () => this.transaction(work));
-    }
-    const startedAt = performance.now();
-    let outcome: "success" | "error" = "success";
-    let release!: () => void;
-    const previous = this.transactionTail;
-    this.transactionTail = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    await previous;
-
-    const snapshot = {
-      organizations: new Map(this.organizations),
-      principalIdentities: new Map(this.principalIdentities),
-      serviceCredentials: new Map(this.serviceCredentials),
-      organizationMemberships: new Map(this.organizationMemberships),
-      directoryGroups: new Map(this.directoryGroups),
-      directoryGroupMembers: new Map(this.directoryGroupMembers),
-      projectMemberships: new Map(this.projectMemberships),
-      projects: new Map(this.projects),
-      repositoryRecords: new Map(this.repositoryRecords),
-      githubPullRequests: new Map(this.githubPullRequests),
-      githubIssues: new Map(this.githubIssues),
-      projectOwnershipConfigurations: new Map(this.projectOwnershipConfigurations),
-      projectPolicyConfigurations: new Map(this.projectPolicyConfigurations),
-      runs: new Map(this.runs),
-      adapterDiagnostics: new Map(this.adapterDiagnostics),
-      assumptions: new Map(this.assumptions),
-      questions: new Map(this.questions),
-      decisions: new Map(this.decisions),
-      artifacts: new Map(this.artifacts),
-      contextSnapshots: new Map(this.contextSnapshots),
-      auditEvents: new Map(this.auditEvents),
-      organizationAuditEvents: new Map(this.organizationAuditEvents),
-      notifications: new Map(this.notifications),
-      notificationPreferences: new Map(this.notificationPreferences),
-      outboxEvents: new Map(this.outboxEvents),
-      outboxDeliveries: new Map(this.outboxDeliveries),
-      idempotency: new Map(this.idempotency),
-      artifactIdempotency: new Map(this.artifactIdempotency),
-      runIdempotency: new Map(this.runIdempotency),
-      assumptionIdempotency: new Map(this.assumptionIdempotency),
-      runContinuationKeys: new Map(this.runContinuationKeys),
-      runVendorSessionIds: new Map(this.runVendorSessionIds),
-    };
-
-    try {
-      return await work(this);
-    } catch (error) {
-      outcome = "error";
-      this.restoreMap(this.organizations, snapshot.organizations);
-      this.restoreMap(this.principalIdentities, snapshot.principalIdentities);
-      this.restoreMap(this.serviceCredentials, snapshot.serviceCredentials);
-      this.restoreMap(this.organizationMemberships, snapshot.organizationMemberships);
-      this.restoreMap(this.directoryGroups, snapshot.directoryGroups);
-      this.restoreMap(this.directoryGroupMembers, snapshot.directoryGroupMembers);
-      this.restoreMap(this.projectMemberships, snapshot.projectMemberships);
-      this.restoreMap(this.projects, snapshot.projects);
-      this.restoreMap(this.repositoryRecords, snapshot.repositoryRecords);
-      this.restoreMap(this.githubPullRequests, snapshot.githubPullRequests);
-      this.restoreMap(this.githubIssues, snapshot.githubIssues);
-      this.restoreMap(this.projectOwnershipConfigurations, snapshot.projectOwnershipConfigurations);
-      this.restoreMap(this.projectPolicyConfigurations, snapshot.projectPolicyConfigurations);
-      this.restoreMap(this.runs, snapshot.runs);
-      this.restoreMap(this.adapterDiagnostics, snapshot.adapterDiagnostics);
-      this.restoreMap(this.assumptions, snapshot.assumptions);
-      this.restoreMap(this.questions, snapshot.questions);
-      this.restoreMap(this.decisions, snapshot.decisions);
-      this.restoreMap(this.artifacts, snapshot.artifacts);
-      this.restoreMap(this.contextSnapshots, snapshot.contextSnapshots);
-      this.restoreMap(this.auditEvents, snapshot.auditEvents);
-      this.restoreMap(this.organizationAuditEvents, snapshot.organizationAuditEvents);
-      this.restoreMap(this.notifications, snapshot.notifications);
-      this.restoreMap(this.notificationPreferences, snapshot.notificationPreferences);
-      this.restoreMap(this.outboxEvents, snapshot.outboxEvents);
-      this.restoreMap(this.outboxDeliveries, snapshot.outboxDeliveries);
-      this.restoreMap(this.idempotency, snapshot.idempotency);
-      this.restoreMap(this.artifactIdempotency, snapshot.artifactIdempotency);
-      this.restoreMap(this.runIdempotency, snapshot.runIdempotency);
-      this.restoreMap(this.assumptionIdempotency, snapshot.assumptionIdempotency);
-      this.restoreMap(this.runContinuationKeys, snapshot.runContinuationKeys);
-      this.restoreMap(this.runVendorSessionIds, snapshot.runVendorSessionIds);
-      throw error;
-    } finally {
-      release();
-      this.metrics?.recordDatabaseTransaction({
-        backend: "memory",
-        outcome,
-        durationMs: Math.max(0, performance.now() - startedAt),
-      });
-    }
-  }
-
-  private restoreMap<Key, Value>(target: Map<Key, Value>, source: Map<Key, Value>): void {
-    target.clear();
-    for (const [key, value] of source) target.set(key, value);
-  }
-
-  async getOrganizationByExternalId(externalIdentityProviderId: string): Promise<Organization | undefined> {
-    return [...this.organizations.values()].find(
-      (organization) => organization.externalIdentityProviderId === externalIdentityProviderId,
-    );
-  }
-
-  async listOrganizations(): Promise<readonly Organization[]> {
-    return [...this.organizations.values()].sort((left, right) => left.id.localeCompare(right.id));
-  }
-
-  async saveOrganization(organization: Organization): Promise<void> {
-    this.organizations.set(organization.id, organization);
-  }
-
-  async getPrincipalIdentityByOidc(issuer: string, subject: string): Promise<PrincipalIdentity | undefined> {
-    return [...this.principalIdentities.values()].find(
-      (identity) => identity.oidcIssuer === issuer && identity.oidcSubject === subject,
-    );
-  }
-
-  async getPrincipalIdentity(principalId: string): Promise<PrincipalIdentity | undefined> {
-    return this.principalIdentities.get(principalId);
-  }
-
-  async savePrincipalIdentity(identity: PrincipalIdentity): Promise<void> {
-    this.principalIdentities.set(identity.id, identity);
-  }
-
-  async getServiceCredential(serviceCredentialId: string): Promise<ServiceCredential | undefined> {
-    return this.serviceCredentials.get(serviceCredentialId);
-  }
-
-  async getServiceCredentialByTokenHash(tokenHash: string): Promise<ServiceCredential | undefined> {
-    return [...this.serviceCredentials.values()].find((credential) => credential.tokenHash === tokenHash);
-  }
-
-  async listServiceCredentials(organizationId: string): Promise<readonly ServiceCredential[]> {
-    return [...this.serviceCredentials.values()]
-      .filter((credential) => credential.organizationId === organizationId)
-      .sort((left, right) => left.createdAt.localeCompare(right.createdAt));
-  }
-
-  async saveServiceCredential(credential: ServiceCredential): Promise<void> {
-    this.serviceCredentials.set(credential.id, credential);
-  }
-
-  async revokeServiceCredential(credential: ServiceCredential, expectedVersion?: number): Promise<boolean> {
-    const current = this.serviceCredentials.get(credential.id);
-    if (!current || (expectedVersion !== undefined && current.version !== expectedVersion)) return false;
-    this.serviceCredentials.set(credential.id, credential);
-    return true;
-  }
-
-  async rotateServiceCredential(credential: ServiceCredential, expectedVersion?: number): Promise<boolean> {
-    const current = this.serviceCredentials.get(credential.id);
-    if (!current || (expectedVersion !== undefined && current.version !== expectedVersion)) return false;
-    this.serviceCredentials.set(credential.id, credential);
-    return true;
-  }
-
-  async getOrganizationMembership(
-    organizationId: string,
-    principalId: string,
-  ): Promise<OrganizationMembership | undefined> {
-    return this.organizationMemberships.get(`${organizationId}:${principalId}`);
-  }
-
-  async listOrganizationMemberships(organizationId: string): Promise<readonly OrganizationMembership[]> {
-    return [...this.organizationMemberships.values()]
-      .filter((membership) => membership.organizationId === organizationId)
-      .sort((left, right) => left.principalId.localeCompare(right.principalId));
-  }
-
-  async saveOrganizationMembership(membership: OrganizationMembership, expectedVersion?: number): Promise<boolean> {
-    const key = `${membership.organizationId}:${membership.principalId}`;
-    const current = this.organizationMemberships.get(key);
-    if (expectedVersion !== undefined && current?.version !== expectedVersion) return false;
-    this.organizationMemberships.set(key, membership);
-    return true;
-  }
-
-  async getDirectoryGroup(groupId: string): Promise<DirectoryGroup | undefined> {
-    return this.directoryGroups.get(groupId);
-  }
-
-  async listDirectoryGroups(organizationId: string): Promise<readonly DirectoryGroup[]> {
-    return [...this.directoryGroups.values()]
-      .filter((group) => group.organizationId === organizationId)
-      .sort((left, right) => left.displayName.localeCompare(right.displayName) || left.id.localeCompare(right.id));
-  }
-
-  async saveDirectoryGroup(group: DirectoryGroup, expectedVersion?: number): Promise<boolean> {
-    const current = this.directoryGroups.get(group.id);
-    if (
-      (expectedVersion === undefined && current !== undefined) ||
-      (expectedVersion !== undefined && current?.version !== expectedVersion)
-    )
-      return false;
-    this.directoryGroups.set(group.id, group);
-    return true;
-  }
-
-  async listDirectoryGroupMembers(groupId: string): Promise<readonly DirectoryGroupMember[]> {
-    return [...this.directoryGroupMembers.values()]
-      .filter((member) => member.groupId === groupId)
-      .sort((left, right) => left.externalSubject.localeCompare(right.externalSubject));
-  }
-
-  async listDirectoryGroupMembersForPrincipal(
-    organizationId: string,
-    principalId: string,
-  ): Promise<readonly DirectoryGroupMember[]> {
-    return [...this.directoryGroupMembers.values()]
-      .filter((member) => member.organizationId === organizationId && member.principalId === principalId)
-      .sort((left, right) => left.groupId.localeCompare(right.groupId));
-  }
-
-  async saveDirectoryGroupMember(member: DirectoryGroupMember, expectedVersion?: number): Promise<boolean> {
-    const current = this.directoryGroupMembers.get(member.id);
-    if (
-      (expectedVersion === undefined && current !== undefined) ||
-      (expectedVersion !== undefined && current?.version !== expectedVersion)
-    )
-      return false;
-    this.directoryGroupMembers.set(member.id, member);
-    return true;
-  }
-
-  async listProjectMemberships(organizationId: string, principalId: string): Promise<readonly ProjectMembership[]> {
-    return [...this.projectMemberships.values()].filter(
-      (membership) => membership.organizationId === organizationId && membership.principalId === principalId,
-    );
-  }
-
-  async saveProjectMembership(membership: ProjectMembership, expectedVersion?: number): Promise<boolean> {
-    const key = `${membership.organizationId}:${membership.projectId}:${membership.principalId}`;
-    const current = this.projectMemberships.get(key);
-    if (expectedVersion !== undefined && current?.version !== expectedVersion) return false;
-    this.projectMemberships.set(key, membership);
-    return true;
-  }
-
-  async resolveOidcPrincipal(identity: {
-    readonly issuer: string;
-    readonly subject: string;
-    readonly organizationExternalId: string;
-  }): Promise<Principal | undefined> {
-    const principalIdentity = await this.getPrincipalIdentityByOidc(identity.issuer, identity.subject);
-    const organization = await this.getOrganizationByExternalId(identity.organizationExternalId);
-    if (!principalIdentity || !organization) return undefined;
-    const organizationMembership = await this.getOrganizationMembership(organization.id, principalIdentity.id);
-    if (!organizationMembership || organizationMembership.status !== "active") return undefined;
-    const projectMemberships = (await this.listProjectMemberships(organization.id, principalIdentity.id)).filter(
-      (membership) => membership.status === "active",
-    );
-    return {
-      id: principalIdentity.id,
-      type: principalIdentity.type,
-      organizationId: organization.id,
-      projectIds: projectMemberships.map((membership) => membership.projectId),
-      allProjects: organizationMembership.allProjects,
-      roles: organizationMembership.roles,
-      projectRoles: Object.fromEntries(
-        projectMemberships.map((membership) => [membership.projectId, membership.roles]),
-      ),
-      displayName: principalIdentity.displayName,
-    };
-  }
-
-  async resolveServiceToken(tokenHash: string): Promise<ServiceTokenResolution | undefined> {
-    const credential = await this.getServiceCredentialByTokenHash(tokenHash);
-    const expiresAt = credential ? Date.parse(credential.expiresAt) : Number.NaN;
-    if (!credential || credential.revokedAt || !Number.isFinite(expiresAt) || expiresAt <= this.now().getTime())
-      return undefined;
-    const principalIdentity = await this.getPrincipalIdentity(credential.principalId);
-    const organizationMembership = principalIdentity
-      ? await this.getOrganizationMembership(credential.organizationId, principalIdentity.id)
-      : undefined;
-    if (
-      !principalIdentity ||
-      principalIdentity.type === "human" ||
-      !organizationMembership ||
-      organizationMembership.status !== "active"
-    )
-      return undefined;
-    const projectMemberships = (
-      await this.listProjectMemberships(credential.organizationId, principalIdentity.id)
-    ).filter((membership) => membership.status === "active");
-    return {
-      credential,
-      principal: {
-        id: principalIdentity.id,
-        type: principalIdentity.type,
-        organizationId: credential.organizationId,
-        projectIds: projectMemberships.map((membership) => membership.projectId),
-        allProjects: organizationMembership.allProjects,
-        roles: organizationMembership.roles,
-        projectRoles: Object.fromEntries(
-          projectMemberships.map((membership) => [membership.projectId, membership.roles]),
-        ),
-        displayName: principalIdentity.displayName,
-      },
-    };
-  }
-
-  async listOrganizationPrincipals(organizationId: string): Promise<readonly Principal[]> {
-    const principals: Principal[] = [];
-    for (const membership of this.organizationMemberships.values()) {
-      if (membership.organizationId !== organizationId || membership.status !== "active") continue;
-      const identity = this.principalIdentities.get(membership.principalId);
-      if (!identity) continue;
-      const projectMemberships = (await this.listProjectMemberships(organizationId, identity.id)).filter(
-        (projectMembership) => projectMembership.status === "active",
-      );
-      principals.push({
-        id: identity.id,
-        type: identity.type,
-        organizationId,
-        projectIds: projectMemberships.map((projectMembership) => projectMembership.projectId),
-        allProjects: membership.allProjects,
-        roles: membership.roles,
-        projectRoles: Object.fromEntries(
-          projectMemberships.map((projectMembership) => [projectMembership.projectId, projectMembership.roles]),
-        ),
-        displayName: identity.displayName,
-      });
-    }
-    return principals.sort((left, right) => left.displayName.localeCompare(right.displayName));
-  }
-
-  async getProject(projectId: string): Promise<Project | undefined> {
-    return this.projects.get(projectId);
-  }
-
-  async listProjects(organizationId: string): Promise<readonly Project[]> {
-    return [...this.projects.values()]
-      .filter((project) => project.organizationId === organizationId)
-      .sort((left, right) => left.name.localeCompare(right.name));
-  }
-
-  async saveProject(project: Project): Promise<void> {
-    this.projects.set(project.id, project);
-  }
-
-  async getRepositoryRecord(repositoryId: string): Promise<RepositoryRecord | undefined> {
-    return this.repositoryRecords.get(repositoryId);
-  }
-
-  async listProjectRepositories(projectId: string): Promise<readonly RepositoryRecord[]> {
-    return [...this.repositoryRecords.values()]
-      .filter((repository) => repository.projectId === projectId)
-      .sort((left, right) => left.name.localeCompare(right.name) || left.id.localeCompare(right.id));
-  }
-
-  async saveRepositoryRecord(repository: RepositoryRecord): Promise<void> {
-    this.repositoryRecords.set(repository.id, repository);
-  }
-
-  async getGithubPullRequest(pullRequestId: string): Promise<GithubPullRequestContext | undefined> {
-    return this.githubPullRequests.get(pullRequestId);
-  }
-
-  async listGithubPullRequests(projectId: string): Promise<readonly GithubPullRequestContext[]> {
-    return [...this.githubPullRequests.values()]
-      .filter((pullRequest) => pullRequest.projectId === projectId)
-      .sort(
-        (left, right) => right.sourceUpdatedAt.localeCompare(left.sourceUpdatedAt) || left.id.localeCompare(right.id),
-      );
-  }
-
-  async saveGithubPullRequest(pullRequest: GithubPullRequestContext, expectedVersion?: number): Promise<boolean> {
-    const current = this.githubPullRequests.get(pullRequest.id);
-    if (
-      (expectedVersion === undefined && current !== undefined) ||
-      (expectedVersion !== undefined && current?.version !== expectedVersion)
-    )
-      return false;
-    this.githubPullRequests.set(pullRequest.id, pullRequest);
-    return true;
-  }
-
-  async getGithubIssue(issueId: string): Promise<GithubIssueWorkItem | undefined> {
-    return this.githubIssues.get(issueId);
-  }
-
-  async listGithubIssues(projectId: string): Promise<readonly GithubIssueWorkItem[]> {
-    return [...this.githubIssues.values()]
-      .filter((issue) => issue.projectId === projectId)
-      .sort(
-        (left, right) => right.sourceUpdatedAt.localeCompare(left.sourceUpdatedAt) || left.id.localeCompare(right.id),
-      );
-  }
-
-  async saveGithubIssue(issue: GithubIssueWorkItem, expectedVersion?: number): Promise<boolean> {
-    const current = this.githubIssues.get(issue.id);
-    if (
-      (expectedVersion === undefined && current !== undefined) ||
-      (expectedVersion !== undefined && current?.version !== expectedVersion)
-    )
-      return false;
-    this.githubIssues.set(issue.id, issue);
-    return true;
-  }
-
-  async getProjectOwnershipConfiguration(projectId: string): Promise<ProjectOwnershipConfiguration | undefined> {
-    return this.projectOwnershipConfigurations.get(projectId);
-  }
-
-  async saveProjectOwnershipConfiguration(
-    configuration: ProjectOwnershipConfiguration,
-    expectedVersion: number,
-  ): Promise<boolean> {
-    const current = this.projectOwnershipConfigurations.get(configuration.projectId);
-    if ((current?.version ?? 0) !== expectedVersion) return false;
-    this.projectOwnershipConfigurations.set(configuration.projectId, configuration);
-    return true;
-  }
-
-  async getProjectPolicyConfiguration(projectId: string): Promise<ProjectPolicyConfiguration | undefined> {
-    return this.projectPolicyConfigurations.get(projectId);
-  }
-
-  async saveProjectPolicyConfiguration(
-    configuration: ProjectPolicyConfiguration,
-    expectedVersion: number,
-  ): Promise<boolean> {
-    const current = this.projectPolicyConfigurations.get(configuration.projectId);
-    if ((current?.version ?? 0) !== expectedVersion) return false;
-    this.projectPolicyConfigurations.set(configuration.projectId, configuration);
-    return true;
-  }
-
-  async getRun(runId: string): Promise<AgentRun | undefined> {
-    return this.runs.get(runId);
-  }
-
-  async listRuns(projectId: string): Promise<readonly AgentRun[]> {
-    return [...this.runs.values()]
-      .filter((run) => run.projectId === projectId)
-      .sort((left, right) => right.startedAt.localeCompare(left.startedAt));
-  }
-
-  async saveRun(run: AgentRun): Promise<void> {
-    this.runs.set(run.id, run);
-  }
-
-  async listAdapterDiagnostics(projectId: string): Promise<readonly AdapterDiagnostic[]> {
-    return [...this.adapterDiagnostics.values()]
-      .filter((diagnostic) => diagnostic.projectId === projectId)
-      .sort((left, right) => left.client.localeCompare(right.client));
-  }
-
-  async saveAdapterDiagnostic(diagnostic: AdapterDiagnostic): Promise<void> {
-    this.adapterDiagnostics.set(`${diagnostic.projectId}:${diagnostic.client}`, diagnostic);
-  }
-
-  async findIdempotentRun(key: string): Promise<AgentRun | undefined> {
-    const record = this.runIdempotency.get(key);
-    return record ? this.runs.get(record.runId) : undefined;
-  }
-
-  async getIdempotentRunRequestHash(key: string): Promise<string | undefined> {
-    return this.runIdempotency.get(key)?.requestHash;
-  }
-
-  async saveIdempotentRun(key: string, runId: string, requestHash: string): Promise<void> {
-    this.runIdempotency.set(key, { runId, requestHash });
-  }
-
-  async getRunContinuationKey(runId: string): Promise<string | undefined> {
-    return this.runContinuationKeys.get(runId);
-  }
-
-  async getRunVendorSessionId(runId: string): Promise<string | undefined> {
-    return this.runVendorSessionIds.get(runId);
-  }
-
-  async saveRunContinuationKey(runId: string, resumeContextKey: string, vendorSessionId?: string): Promise<void> {
-    this.runContinuationKeys.set(runId, resumeContextKey);
-    if (vendorSessionId) this.runVendorSessionIds.set(runId, vendorSessionId);
-  }
-
-  async getAssumption(assumptionId: string): Promise<Assumption | undefined> {
-    return this.assumptions.get(assumptionId);
-  }
-
-  async listAssumptions(projectId: string): Promise<readonly Assumption[]> {
-    return [...this.assumptions.values()]
-      .filter((assumption) => assumption.projectId === projectId)
-      .sort((left, right) => right.createdAt.localeCompare(left.createdAt));
-  }
-
-  async saveAssumption(assumption: Assumption): Promise<void> {
-    this.assumptions.set(assumption.id, assumption);
-  }
-
-  async findIdempotentAssumption(key: string): Promise<Assumption | undefined> {
-    const record = this.assumptionIdempotency.get(key);
-    return record ? this.assumptions.get(record.assumptionId) : undefined;
-  }
-
-  async getIdempotentAssumptionRequestHash(key: string): Promise<string | undefined> {
-    return this.assumptionIdempotency.get(key)?.requestHash;
-  }
-
-  async saveIdempotentAssumption(key: string, assumptionId: string, requestHash: string): Promise<void> {
-    this.assumptionIdempotency.set(key, { assumptionId, requestHash });
-  }
-
-  async getQuestion(questionId: string): Promise<Question | undefined> {
-    return this.questions.get(questionId);
-  }
-
-  async listQuestions(projectId: string): Promise<readonly Question[]> {
-    return [...this.questions.values()]
-      .filter((question) => question.projectId === projectId)
-      .sort((left, right) => right.createdAt.localeCompare(left.createdAt));
-  }
-
-  async searchQuestionMatchCandidates(
-    projectId: string,
-    _query: QuestionMatchCandidateQuery,
-  ): Promise<readonly Question[]> {
-    return this.listQuestions(projectId);
-  }
-
-  async saveQuestion(question: Question): Promise<void> {
-    this.questions.set(question.id, question);
-  }
-
-  async findIdempotentQuestion(key: string): Promise<Question | undefined> {
-    const record = this.idempotency.get(key);
-    return record ? this.questions.get(record.questionId) : undefined;
-  }
-
-  async saveIdempotentQuestion(key: string, questionId: string, requestHash: string): Promise<void> {
-    this.idempotency.set(key, { questionId, requestHash });
-  }
-
-  async getIdempotentRequestHash(key: string): Promise<string | undefined> {
-    return this.idempotency.get(key)?.requestHash;
-  }
-
-  async getDecision(decisionId: string): Promise<Decision | undefined> {
-    return this.decisions.get(decisionId);
-  }
-
-  async listDecisions(projectId: string): Promise<readonly Decision[]> {
-    return [...this.decisions.values()]
-      .filter((decision) => decision.projectId === projectId)
-      .sort((left, right) => right.createdAt.localeCompare(left.createdAt));
-  }
-
-  async searchDecisions(projectId: string, search: string): Promise<readonly Decision[]> {
-    const tokenize = (value: string): readonly string[] => value.toLocaleLowerCase("en").match(/[\p{L}\p{N}]+/gu) ?? [];
-    const searchTokens = [...new Set(tokenize(search))];
-    if (searchTokens.length === 0) return [];
-
-    return (await this.listDecisions(projectId))
-      .map((decision) => {
-        const answerTokens = new Set(tokenize(decision.answer));
-        const rationaleTokens = new Set(tokenize(decision.rationale));
-        const categoryTokens = new Set(tokenize(decision.category));
-        const matches = searchTokens.every(
-          (token) => answerTokens.has(token) || rationaleTokens.has(token) || categoryTokens.has(token),
-        );
-        const score = matches
-          ? searchTokens.reduce(
-              (total, token) =>
-                total +
-                (answerTokens.has(token) ? 4 : 0) +
-                (rationaleTokens.has(token) ? 2 : 0) +
-                (categoryTokens.has(token) ? 1 : 0),
-              0,
-            )
-          : 0;
-        return { decision, score };
-      })
-      .filter(({ score }) => score > 0)
-      .sort(
-        (left, right) => right.score - left.score || right.decision.createdAt.localeCompare(left.decision.createdAt),
-      )
-      .map(({ decision }) => decision);
-  }
-
-  async saveDecision(decision: Decision): Promise<void> {
-    this.decisions.set(decision.id, decision);
-  }
-
-  async getArtifact(artifactId: string): Promise<Artifact | undefined> {
-    return this.artifacts.get(artifactId);
-  }
-
-  async getArtifactByVersionId(versionId: string): Promise<Artifact | undefined> {
-    return [...this.artifacts.values()].find((artifact) =>
-      artifact.versions.some((version) => version.id === versionId),
-    );
-  }
-
-  async listArtifacts(projectId: string): Promise<readonly Artifact[]> {
-    return [...this.artifacts.values()]
-      .filter((artifact) => artifact.projectId === projectId)
-      .sort((left, right) => right.createdAt.localeCompare(left.createdAt));
-  }
-
-  async saveArtifact(artifact: Artifact): Promise<void> {
-    this.artifacts.set(artifact.id, artifact);
-  }
-
-  async getIdempotentArtifactVersionId(key: string): Promise<string | undefined> {
-    return this.artifactIdempotency.get(key)?.versionId;
-  }
-
-  async getIdempotentArtifactRequestHash(key: string): Promise<string | undefined> {
-    return this.artifactIdempotency.get(key)?.requestHash;
-  }
-
-  async saveIdempotentArtifactVersion(key: string, versionId: string, requestHash: string): Promise<void> {
-    this.artifactIdempotency.set(key, { versionId, requestHash });
-  }
-
-  async saveContextSnapshot(snapshot: ContextSnapshot): Promise<void> {
-    this.contextSnapshots.set(snapshot.id, snapshot);
-  }
-
-  async listContextSnapshots(projectId: string): Promise<readonly ContextSnapshot[]> {
-    return [...this.contextSnapshots.values()]
-      .filter((snapshot) => snapshot.projectId === projectId)
-      .sort((left, right) => right.createdAt.localeCompare(left.createdAt));
-  }
-
-  async saveAuditEvent(event: AuditEvent): Promise<void> {
-    this.auditEvents.set(event.id, event);
-  }
-
-  async saveOrganizationAuditEvent(event: OrganizationAuditEvent): Promise<void> {
-    this.organizationAuditEvents.set(event.id, event);
-  }
-
-  async listOrganizationAuditEvents(organizationId: string): Promise<readonly OrganizationAuditEvent[]> {
-    return [...this.organizationAuditEvents.values()]
-      .filter((event) => event.organizationId === organizationId)
-      .sort((left, right) => right.createdAt.localeCompare(left.createdAt) || right.id.localeCompare(left.id));
-  }
-
-  async getNotification(notificationId: string): Promise<Notification | undefined> {
-    return this.notifications.get(notificationId);
-  }
-
-  async listNotifications(
-    organizationId: string,
-    recipientId: string,
-    projectId?: string,
-    unreadOnly = false,
-  ): Promise<readonly Notification[]> {
-    return [...this.notifications.values()]
-      .filter(
-        (notification) =>
-          notification.organizationId === organizationId &&
-          notification.recipientId === recipientId &&
-          (!projectId || notification.projectId === projectId) &&
-          (!unreadOnly || !notification.readAt),
-      )
-      .sort((left, right) => right.createdAt.localeCompare(left.createdAt));
-  }
-
-  async saveNotification(notification: Notification): Promise<void> {
-    this.notifications.set(notification.id, notification);
-  }
-
-  async getNotificationPreference(
-    organizationId: string,
-    principalId: string,
-    channel: NotificationPreference["channel"],
-  ): Promise<NotificationPreference | undefined> {
-    return this.notificationPreferences.get(`${organizationId}:${principalId}:${channel}`);
-  }
-
-  async listNotificationPreferences(
-    organizationId: string,
-    principalId: string,
-  ): Promise<readonly NotificationPreference[]> {
-    return [...this.notificationPreferences.values()]
-      .filter((preference) => preference.organizationId === organizationId && preference.principalId === principalId)
-      .sort((left, right) => left.channel.localeCompare(right.channel));
-  }
-
-  async saveNotificationPreference(preference: NotificationPreference): Promise<void> {
-    this.notificationPreferences.set(
-      `${preference.organizationId}:${preference.principalId}:${preference.channel}`,
-      preference,
-    );
-  }
-
-  async listOutboxEvents(projectId?: string): Promise<readonly OutboxEvent[]> {
-    return [...this.outboxEvents.values()]
-      .filter((event) => !projectId || event.projectId === projectId)
-      .sort((left, right) => left.createdAt.localeCompare(right.createdAt));
-  }
-
-  async getOutboxEvent(eventId: string): Promise<OutboxEvent | undefined> {
-    return this.outboxEvents.get(eventId);
-  }
-
-  async saveOutboxEvent(event: OutboxEvent): Promise<void> {
-    this.outboxEvents.set(event.id, event);
-  }
-
-  async listOutboxDeliveries(projectId: string): Promise<readonly OutboxDelivery[]> {
-    return [...this.outboxDeliveries.values()]
-      .filter((delivery) => delivery.projectId === projectId)
-      .sort((left, right) => left.updatedAt.localeCompare(right.updatedAt));
-  }
-
-  async listOutboxDeliveriesByProviderMessageId(
-    projectId: string,
-    channel: OutboxDelivery["channel"],
-    providerMessageId: string,
-  ): Promise<readonly OutboxDelivery[]> {
-    return [...this.outboxDeliveries.values()]
-      .filter(
-        (delivery) =>
-          delivery.projectId === projectId &&
-          delivery.channel === channel &&
-          delivery.providerMessageId === providerMessageId,
-      )
-      .sort((left, right) => left.updatedAt.localeCompare(right.updatedAt));
-  }
-
-  async getOutboxDelivery(eventId: string, channel: OutboxDelivery["channel"]): Promise<OutboxDelivery | undefined> {
-    return [...this.outboxDeliveries.values()].find(
-      (delivery) => delivery.outboxEventId === eventId && delivery.channel === channel,
-    );
-  }
-
-  async saveOutboxDelivery(delivery: OutboxDelivery): Promise<void> {
-    this.outboxDeliveries.set(delivery.id, delivery);
-  }
-
-  async claimOutboxEvents(now: string, limit: number): Promise<readonly OutboxEvent[]> {
-    const nowTime = Date.parse(now);
-    const candidates = [...this.outboxEvents.values()]
-      .filter(
-        (event) =>
-          (event.status === "pending" || event.status === "failed" || event.status === "processing") &&
-          Date.parse(event.availableAt) <= nowTime &&
-          (!event.leaseUntil || Date.parse(event.leaseUntil) <= nowTime),
-      )
-      .sort(
-        (left, right) =>
-          left.availableAt.localeCompare(right.availableAt) || left.createdAt.localeCompare(right.createdAt),
-      )
-      .slice(0, Math.max(0, limit));
-    const leaseUntil = new Date(nowTime + 5 * 60 * 1_000).toISOString();
-    const claimed = candidates.map((event) => {
-      const { lastError: _lastError, processedAt: _processedAt, leaseUntil: _leaseUntil, ...base } = event;
-      return {
-        ...base,
-        status: "processing" as const,
-        attempts: event.attempts + 1,
-        leaseUntil,
-      };
-    });
-    for (const event of claimed) await this.saveOutboxEvent(event);
-    return claimed;
-  }
-
-  async completeOutboxEvent(eventId: string, processedAt: string): Promise<void> {
-    const event = this.outboxEvents.get(eventId);
-    if (!event) return;
-    const { lastError: _lastError, leaseUntil: _leaseUntil, ...base } = event;
-    await this.saveOutboxEvent({ ...base, status: "processed", processedAt });
-  }
-
-  async failOutboxEvent(eventId: string, lastError: string, availableAt: string, deadLetter: boolean): Promise<void> {
-    const event = this.outboxEvents.get(eventId);
-    if (!event) return;
-    const { leaseUntil: _leaseUntil, processedAt: _processedAt, ...base } = event;
-    await this.saveOutboxEvent({
-      ...base,
-      status: deadLetter ? "dead_letter" : "failed",
-      availableAt,
-      lastError,
-    });
-  }
-
-  async listAuditEvents(projectId: string): Promise<readonly AuditEvent[]> {
-    return [...this.auditEvents.values()].filter((event) => event.projectId === projectId);
-  }
 }
 
 export interface BridgeServiceOptions {
@@ -4707,7 +3681,7 @@ export class BridgeService {
       (decision) =>
         decision.status === "active" &&
         decision.category.toLowerCase() === input.category.toLowerCase() &&
-        this.scopesEqual(decision.scope, input.scope),
+        scopesEqual(decision.scope, input.scope),
     );
     const duplicateDecision = exactScopeDecisions.find(
       (decision) => this.normalizePremise(decision.answer) === this.normalizePremise(input.statement),
@@ -4997,7 +3971,7 @@ export class BridgeService {
           (decision) =>
             decision.status === "active" &&
             decision.category.toLowerCase() === assumption.category.toLowerCase() &&
-            this.scopesEqual(decision.scope, assumption.scope),
+            scopesEqual(decision.scope, assumption.scope),
         );
         const duplicateDecision = exactScopeDecisions.find(
           (decision) => this.normalizePremise(decision.answer) === this.normalizePremise(assumption.statement),
@@ -5130,7 +4104,7 @@ export class BridgeService {
       : undefined;
 
     const effectiveBlocking = input.blocking || ["block", "protected_approval"].includes(policy.action);
-    const reusable = await this.findReusableQuestion(
+    const reusable = await findReusableQuestion(
       repository,
       projectId,
       input,
@@ -5267,137 +4241,8 @@ export class BridgeService {
   ): Promise<readonly QuestionMatch[]> {
     return this.tenantTransaction(principal, async (repository) => {
       await this.requireProject(principal, projectId, repository);
-      return this.calculateQuestionMatches(repository, projectId, input);
+      return calculateQuestionMatches(repository, projectId, input);
     });
-  }
-
-  private async calculateQuestionMatches(
-    repository: BridgeRepository,
-    projectId: string,
-    input: FindQuestionMatchesInput,
-  ): Promise<readonly QuestionMatch[]> {
-    const questions = await repository.searchQuestionMatchCandidates(projectId, input);
-    const matches: QuestionMatch[] = [];
-    for (const question of questions) {
-      if (!["open", "in_discussion", "accepted"].includes(question.status)) continue;
-      if (question.status === "accepted") {
-        const decision = question.decisionId ? await repository.getDecision(question.decisionId) : undefined;
-        if (!decision || decision.status !== "active") continue;
-      }
-
-      const titleSimilarity = Math.max(
-        this.tokenSimilarity(input.title, question.title),
-        this.trigramSimilarity(input.title, question.title),
-      );
-      const contextSimilarity = Math.max(
-        this.tokenSimilarity(input.context, question.context),
-        this.trigramSimilarity(input.context, question.context),
-      );
-      const sameCategory = this.normalizeQuestionText(input.category) === this.normalizeQuestionText(question.category);
-      const sameType = input.type === question.type;
-      const sameScope = this.scopesEqual(input.scope, question.scope);
-      const exact =
-        sameCategory &&
-        sameType &&
-        sameScope &&
-        this.normalizeQuestionText(input.title) === this.normalizeQuestionText(question.title) &&
-        this.normalizeQuestionText(input.context) === this.normalizeQuestionText(question.context);
-      const score = exact
-        ? 100
-        : Math.round(
-            (titleSimilarity * 0.4 +
-              contextSimilarity * 0.25 +
-              (sameCategory ? 0.15 : 0) +
-              (sameType ? 0.1 : 0) +
-              (sameScope ? 0.1 : 0)) *
-              100,
-          );
-      if (!exact && score < 40) continue;
-
-      const reasons = [
-        ...(exact ? ["same normalized question and scope"] : []),
-        ...(sameCategory ? ["same category"] : []),
-        ...(sameType ? ["same question type"] : []),
-        ...(sameScope ? ["same scope"] : []),
-        ...(titleSimilarity >= 0.5 && !exact ? ["similar title"] : []),
-        ...(contextSimilarity >= 0.4 && !exact ? ["similar context"] : []),
-        ...(question.status === "accepted" ? ["already has an active accepted decision"] : []),
-      ];
-      matches.push({
-        questionId: question.id,
-        title: question.title,
-        category: question.category,
-        status: question.status,
-        ...(question.decisionId ? { decisionId: question.decisionId } : {}),
-        scope: { ...question.scope },
-        score,
-        matchKind: exact ? "exact" : "related",
-        reasons,
-        createdAt: question.createdAt,
-      });
-    }
-
-    return matches
-      .sort(
-        (left, right) =>
-          Number(right.matchKind === "exact") - Number(left.matchKind === "exact") ||
-          Number(right.status === "accepted") - Number(left.status === "accepted") ||
-          right.score - left.score ||
-          right.createdAt.localeCompare(left.createdAt),
-      )
-      .slice(0, input.maxItems);
-  }
-
-  private async findReusableQuestion(
-    repository: BridgeRepository,
-    projectId: string,
-    input: CreateQuestionInput,
-    policy: PolicyEvaluation,
-    routing: RoutingResolution,
-    dueAt: string | undefined,
-    effectiveBlocking: boolean,
-  ): Promise<Question | undefined> {
-    const questions = await repository.listQuestions(projectId);
-    const candidates = questions.filter(
-      (question) =>
-        ["open", "in_discussion", "accepted"].includes(question.status) &&
-        question.type === input.type &&
-        this.normalizeQuestionText(question.category) === this.normalizeQuestionText(input.category) &&
-        this.normalizeQuestionText(question.title) === this.normalizeQuestionText(input.title) &&
-        this.normalizeQuestionText(question.context) === this.normalizeQuestionText(input.context) &&
-        this.scopesEqual(question.scope, input.scope) &&
-        question.risk === policy.risk &&
-        question.policyAction === policy.action &&
-        question.reversible === input.reversible &&
-        question.blocking === effectiveBlocking &&
-        question.dueAt === dueAt &&
-        JSON.stringify([...question.ownerIds].sort()) === JSON.stringify([...routing.ownerIds].sort()) &&
-        JSON.stringify([...question.ownerRoles].map(normalizeRoleName).filter(Boolean).sort()) ===
-          JSON.stringify([...routing.ownerRoles].sort()) &&
-        JSON.stringify([...(question.reviewerIds ?? [])].sort()) === JSON.stringify([...routing.reviewerIds].sort()) &&
-        JSON.stringify([...(question.reviewerRoles ?? [])].map(normalizeRoleName).filter(Boolean).sort()) ===
-          JSON.stringify([...routing.reviewerRoles].sort()) &&
-        JSON.stringify([...question.requiredOwnerRoles].map(normalizeRoleName).filter(Boolean).sort()) ===
-          JSON.stringify([...policy.requiredOwnerRoles].sort()) &&
-        JSON.stringify([...question.requiredReviewerRoles].map(normalizeRoleName).filter(Boolean).sort()) ===
-          JSON.stringify([...policy.requiredReviewerRoles].sort()) &&
-        JSON.stringify(
-          Object.entries(question.requiredReviewerQuorum ?? {}).sort(([left], [right]) => left.localeCompare(right)),
-        ) ===
-          JSON.stringify(
-            Object.entries(policy.requiredReviewerQuorum).sort(([left], [right]) => left.localeCompare(right)),
-          ),
-    );
-    for (const question of candidates.sort(
-      (left, right) =>
-        Number(right.status === "accepted") - Number(left.status === "accepted") ||
-        right.createdAt.localeCompare(left.createdAt),
-    )) {
-      if (question.status !== "accepted") return question;
-      const decision = question.decisionId ? await repository.getDecision(question.decisionId) : undefined;
-      if (decision?.status === "active") return question;
-    }
-    return undefined;
   }
 
   private async linkQuestionToRun(
@@ -5431,39 +4276,6 @@ export class BridgeService {
         { policyRuleKey: question.policyRuleKey },
       );
     }
-  }
-
-  private normalizeQuestionText(value: string): string {
-    return value
-      .normalize("NFKC")
-      .toLocaleLowerCase("en")
-      .replace(/[^\p{L}\p{N}]+/gu, " ")
-      .trim();
-  }
-
-  private tokenSimilarity(left: string, right: string): number {
-    const leftTokens = new Set(this.normalizeQuestionText(left).split(" ").filter(Boolean));
-    const rightTokens = new Set(this.normalizeQuestionText(right).split(" ").filter(Boolean));
-    if (leftTokens.size === 0 || rightTokens.size === 0) return 0;
-    const intersection = [...leftTokens].filter((token) => rightTokens.has(token)).length;
-    const union = new Set([...leftTokens, ...rightTokens]).size;
-    return intersection / union;
-  }
-
-  private trigramSimilarity(left: string, right: string): number {
-    const trigrams = (value: string): Set<string> => {
-      const normalized = `  ${this.normalizeQuestionText(value)} `;
-      const characters = Array.from(normalized);
-      if (characters.length <= 3) return new Set([normalized]);
-      return new Set(
-        Array.from({ length: characters.length - 2 }, (_, index) => characters.slice(index, index + 3).join("")),
-      );
-    };
-    const leftTrigrams = trigrams(left);
-    const rightTrigrams = trigrams(right);
-    if (leftTrigrams.size === 0 || rightTrigrams.size === 0) return 0;
-    const overlap = [...leftTrigrams].filter((trigram) => rightTrigrams.has(trigram)).length;
-    return (2 * overlap) / (leftTrigrams.size + rightTrigrams.size);
   }
 
   async listQuestions(principal: Principal, projectId: string): Promise<readonly QuestionInboxItem[]> {
@@ -6743,23 +5555,7 @@ export class BridgeService {
   ): Promise<readonly Decision[]> {
     return this.tenantTransaction(principal, async (repository) => {
       await this.requireProject(principal, projectId, repository);
-      const category = query.category?.toLocaleLowerCase("en");
-      const scopeEntries = Object.entries(query.scope).filter((entry): entry is [keyof Scope, string] =>
-        Boolean(entry[1]),
-      );
-      const candidates = query.search
-        ? await repository.searchDecisions(projectId, query.search)
-        : await repository.listDecisions(projectId);
-      return candidates.filter((decision) => {
-        if (query.status ? decision.status !== query.status : !query.includeHistory && decision.status !== "active") {
-          return false;
-        }
-        if (category && decision.category.toLocaleLowerCase("en") !== category) return false;
-        if (query.ownerId && decision.ownerId !== query.ownerId) return false;
-        if (query.createdFrom && Date.parse(decision.createdAt) < Date.parse(query.createdFrom)) return false;
-        if (query.createdTo && Date.parse(decision.createdAt) > Date.parse(query.createdTo)) return false;
-        return scopeEntries.every(([key, value]) => decision.scope[key] === value);
-      });
+      return listDecisions(repository, projectId, query);
     });
   }
 
@@ -6770,91 +5566,7 @@ export class BridgeService {
   ): Promise<readonly DecisionConflict[]> {
     return this.tenantTransaction(principal, async (repository) => {
       await this.requireProject(principal, projectId, repository);
-      const normalizedCategory = query.category?.normalize("NFKC").toLocaleLowerCase("en");
-      const decisions = (await repository.listDecisions(projectId))
-        .filter(
-          (decision) =>
-            decision.status === "active" &&
-            (!normalizedCategory ||
-              decision.category.normalize("NFKC").toLocaleLowerCase("en") === normalizedCategory) &&
-            this.scopesOverlap(decision.scope, query.scope),
-        )
-        .sort((left, right) => left.id.localeCompare(right.id));
-      const conflicts: DecisionConflict[] = [];
-      for (let leftIndex = 0; leftIndex < decisions.length; leftIndex += 1) {
-        const left = decisions[leftIndex]!;
-        for (let rightIndex = leftIndex + 1; rightIndex < decisions.length; rightIndex += 1) {
-          const right = decisions[rightIndex]!;
-          if (
-            left.category.normalize("NFKC").toLocaleLowerCase("en") !==
-              right.category.normalize("NFKC").toLocaleLowerCase("en") ||
-            !this.scopesOverlap(left.scope, right.scope) ||
-            this.normalizeQuestionText(left.answer) === this.normalizeQuestionText(right.answer)
-          )
-            continue;
-          const opposingLanguage = this.answersUseOpposingLanguage(left.answer, right.answer);
-          const exactScope = this.scopesEqual(left.scope, right.scope);
-          if (!exactScope && !opposingLanguage) continue;
-          const signals: DecisionConflict["signals"] = [
-            ...(exactScope ? ["different answers in exact scope" as const] : []),
-            ...(opposingLanguage ? ["opposing language" as const] : []),
-          ];
-          const leftScopeEntries = Object.entries(left.scope).filter((entry): entry is [keyof Scope, string] =>
-            Boolean(entry[1]),
-          );
-          const rightScopeEntries = Object.entries(right.scope).filter((entry): entry is [keyof Scope, string] =>
-            Boolean(entry[1]),
-          );
-          const leftContainsRight = rightScopeEntries.every(([key, value]) => left.scope[key] === value);
-          const rightContainsLeft = leftScopeEntries.every(([key, value]) => right.scope[key] === value);
-          const pairIds = [left.id, right.id].sort((a, b) => a.localeCompare(b));
-          conflicts.push({
-            id: `dcf_${createHash("sha256")
-              .update(`${projectId}\u0000${pairIds.join("\u0000")}`)
-              .digest("hex")
-              .slice(0, 24)}`,
-            category: left.category,
-            confidence: opposingLanguage && exactScope ? "high" : "medium",
-            scopeRelation: exactScope
-              ? "exact"
-              : leftContainsRight || rightContainsLeft
-                ? "ancestor_descendant"
-                : "partial",
-            overlappingFields: leftScopeEntries
-              .filter(([key, value]) => right.scope[key] === value)
-              .map(([key]) => key),
-            signals,
-            left: {
-              id: left.id,
-              answer: left.answer,
-              rationale: left.rationale,
-              scope: { ...left.scope },
-              ownerId: left.ownerId,
-              createdAt: left.createdAt,
-              version: left.version,
-            },
-            right: {
-              id: right.id,
-              answer: right.answer,
-              rationale: right.rationale,
-              scope: { ...right.scope },
-              ownerId: right.ownerId,
-              createdAt: right.createdAt,
-              version: right.version,
-            },
-            advisory: true,
-            humanResolutionRequired: true,
-          });
-        }
-      }
-      return conflicts
-        .sort(
-          (left, right) =>
-            Number(right.confidence === "high") - Number(left.confidence === "high") ||
-            right.signals.length - left.signals.length ||
-            left.id.localeCompare(right.id),
-        )
-        .slice(0, query.maxItems);
+      return listDecisionConflicts(repository, projectId, query);
     });
   }
 
@@ -6918,7 +5630,7 @@ export class BridgeService {
         replacement.projectId !== decision.projectId ||
         replacement.status !== "active" ||
         replacement.category !== decision.category ||
-        !this.scopesEqual(replacement.scope, decision.scope)
+        !scopesEqual(replacement.scope, decision.scope)
       ) {
         throw new BridgeError(
           "VALIDATION_FAILED",
@@ -7923,12 +6635,6 @@ export class BridgeService {
     return expired;
   }
 
-  private scopesEqual(left: Scope, right: Scope): boolean {
-    return (["repository", "component", "branch", "environment", "workItem"] as const).every(
-      (key) => left[key] === right[key],
-    );
-  }
-
   private async calculateDecisionImpact(
     repository: BridgeRepository,
     decision: Decision,
@@ -8282,36 +6988,6 @@ export class BridgeService {
     };
   }
 
-  private scopesOverlap(left: Scope, right: Scope): boolean {
-    return (["repository", "component", "branch", "environment", "workItem"] as const).every(
-      (key) => !left[key] || !right[key] || left[key] === right[key],
-    );
-  }
-
-  private answersUseOpposingLanguage(left: string, right: string): boolean {
-    const normalize = (value: string) => ` ${this.normalizeQuestionText(value)} `;
-    const leftText = normalize(left);
-    const rightText = normalize(right);
-    const opposingPairs = [
-      ["enable", "disable"],
-      ["enabled", "disabled"],
-      ["allow", "deny"],
-      ["allowed", "denied"],
-      ["required", "optional"],
-      ["always", "never"],
-      ["retain", "delete"],
-      ["include", "exclude"],
-      ["synchronous", "asynchronous"],
-      ["sync", "async"],
-    ] as const;
-    const has = (text: string, phrase: string) => text.includes(` ${phrase} `);
-    return opposingPairs.some(
-      ([affirmative, negative]) =>
-        (has(leftText, affirmative) && has(rightText, negative)) ||
-        (has(leftText, negative) && has(rightText, affirmative)),
-    );
-  }
-
   private normalizePremise(value: string): string {
     return value
       .toLowerCase()
@@ -8352,12 +7028,12 @@ export class BridgeService {
     return run;
   }
 
-  private async blockingQuestions(repository: BridgeRepository, run: AgentRun): Promise<readonly Question[]> {
+  private async blockingQuestions(repository: QuestionRepository, run: AgentRun): Promise<readonly Question[]> {
     const questions = await Promise.all(run.questionIds.map((questionId) => repository.getQuestion(questionId)));
     return questions.filter((question): question is Question => Boolean(question?.blocking));
   }
 
-  private async assertContinuationKey(repository: BridgeRepository, runId: string, supplied: string): Promise<void> {
+  private async assertContinuationKey(repository: RunRepository, runId: string, supplied: string): Promise<void> {
     const expected = await repository.getRunContinuationKey(runId);
     const expectedBytes = Buffer.from(expected ?? "");
     const suppliedBytes = Buffer.from(supplied);
@@ -9118,7 +7794,7 @@ export class BridgeService {
   private async requireProject(
     principal: Principal,
     projectId: string,
-    repository: BridgeRepository = this.repository,
+    repository: ProjectRepository = this.repository,
   ): Promise<Project> {
     return this.requireProjectForResource(principal, projectId, repository, "PROJECT_NOT_FOUND", "Project not found.");
   }
@@ -9126,7 +7802,7 @@ export class BridgeService {
   private async requireProjectForResource(
     principal: Principal,
     projectId: string,
-    repository: BridgeRepository,
+    repository: ProjectRepository,
     notFoundCode: BridgeErrorCode,
     notFoundMessage: string,
   ): Promise<Project> {
@@ -9333,7 +8009,7 @@ export class BridgeService {
   }
 
   private async audit(
-    repository: BridgeRepository,
+    repository: AuditRepository,
     principal: Principal,
     projectId: string,
     action: string,
