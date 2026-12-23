@@ -2,6 +2,8 @@
 
 Bridge is a shared decision and specification control plane for teams working with AI agents.
 
+Current work focuses on local PostgreSQL. AWS services and deployment are out of scope. Leave worker email delivery disabled. The optional SES adapter remains available in source. See [pilot decisions](docs/pilot-decisions.md#pilot-018--hosting).
+
 ## Workspace
 
 ```text

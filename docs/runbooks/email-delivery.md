@@ -1,5 +1,7 @@
 # SES email delivery runbook
 
+> Deferred under PILOT-018. Leave email disabled during current local validation. This runbook describes the optional adapter for future reference.
+
 Bridge can deliver immediate and digest notification email through AWS SES v2. This is a controlled
 pilot deployment adapter: durable notifications, preferences, outbox retries, and privacy-minimized
 receipts remain canonical in Bridge, while AWS account setup and recipient addresses stay outside the

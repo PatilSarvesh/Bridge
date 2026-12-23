@@ -185,7 +185,8 @@ function assumptionInput(overrides: Partial<RecordAssumptionInput> = {}): Record
 async function runtime(
   metrics?: BridgeMetrics,
 ): Promise<{ repository: InMemoryBridgeRepository; service: BridgeService }> {
-  const repository = new InMemoryBridgeRepository(metrics);
+  const now = () => new Date("2026-01-01T00:00:00.000Z");
+  const repository = new InMemoryBridgeRepository(metrics, now);
   await repository.saveProject(project);
   return {
     repository,
@@ -193,7 +194,7 @@ async function runtime(
       publicBaseUrl: "http://bridge.test/review",
       identityIssuer: "https://identity.example/",
       ...(metrics ? { metrics } : {}),
-      now: () => new Date("2026-01-01T00:00:00.000Z"),
+      now,
       id: (() => {
         let next = 0;
         return () => String(++next);
@@ -1756,6 +1757,29 @@ describe("Bridge decision workflow", () => {
     await expect(repository.getArtifact(publication.artifact.id)).resolves.toEqual(artifactBeforeExport);
   });
 
+  it("stops resolving a service token exactly at expiry", async () => {
+    let time = "2026-01-01T00:00:00.000Z";
+    const now = () => new Date(time);
+    const repository = new InMemoryBridgeRepository(undefined, now);
+    await repository.saveProject(project);
+    await seedOrganizationAdministrator(repository);
+    const service = new BridgeService(repository, { now });
+    const expiresAt = "2026-01-02T00:00:00.000Z";
+    const registration = await service.createServiceIdentity(organizationAdmin, {
+      name: "Expiry test",
+      type: "ci",
+      roles: ["agent"],
+      allProjects: false,
+      projectMemberships: [{ projectId: project.id, roles: ["contributor"] }],
+      scopes: ["bridge:read"],
+      expiresAt,
+    });
+    const hash = createHash("sha256").update(registration.token).digest("hex");
+    await expect(repository.resolveServiceToken(hash)).resolves.toBeDefined();
+    time = expiresAt;
+    await expect(repository.resolveServiceToken(hash)).resolves.toBeUndefined();
+  });
+
   it("creates, resolves, lists, and revokes a scoped service identity", async () => {
     const { repository, service } = await runtime();
     await seedOrganizationAdministrator(repository);
@@ -2234,7 +2258,12 @@ describe("Bridge decision workflow", () => {
     });
   });
 
-  it("expires overdue assumptions once and notifies project owners through the outbox", async () => {
+  it.each([
+    "worker",
+    "list",
+    "detail",
+    "context",
+  ])("notifies exactly once when %s first observes expiry", async (first) => {
     const { repository, service } = await runtime();
     await repository.saveOrganization({
       id: project.organizationId,
@@ -2268,7 +2297,16 @@ describe("Bridge decision workflow", () => {
       })(),
     });
 
-    await expect(laterService.expireDueAssumptions()).resolves.toEqual({ expiredCount: 1 });
+    if (first === "list") await laterService.listAssumptions(owner, project.id);
+    if (first === "detail") await laterService.getAssumption(owner, assumption.id);
+    if (first === "context")
+      await laterService.getContext(agent, project.id, {
+        task: "Check expiry",
+        scope: {},
+        categories: [],
+        maxItems: 5,
+      });
+    await expect(laterService.expireDueAssumptions()).resolves.toEqual({ expiredCount: first === "worker" ? 1 : 0 });
     expect(await repository.getAssumption(assumption.id)).toMatchObject({ status: "expired", version: 2 });
     expect(await repository.listNotifications(project.organizationId, owner.id, project.id)).toEqual([
       expect.objectContaining({
@@ -2432,6 +2470,67 @@ describe("Bridge decision workflow", () => {
         }),
       ),
     ).rejects.toMatchObject({ code: "CONFLICT", details: { decisionId: decision.id } });
+  });
+
+  it("isolates retries and provenance across projects for the same principal", async () => {
+    const { repository, service } = await runtime();
+    const other = "prj_two";
+    await repository.saveProject({ ...project, id: other });
+    const input: Parameters<BridgeService["startRun"]>[2] = {
+      idempotencyKey: "same-run-key",
+      client: "codex",
+      capability: "cli",
+      taskSummary: "Review transfer metrics",
+      scope: {},
+      externalLinks: [],
+    };
+    const first = await service.startRun(agent, project.id, input);
+    const second = await service.startRun(agent, other, input);
+    expect(second.run.projectId).toBe(other);
+    expect(second.resumeContextKey).not.toBe(first.resumeContextKey);
+    await expect(service.startRun(agent, other, input)).resolves.toEqual(second);
+    await expect(service.startRun(agent, other, { ...input, taskSummary: "Changed task" })).rejects.toMatchObject({
+      code: "CONFLICT",
+    });
+    const runId = first.run.id;
+    for (const attempt of [
+      () => service.createQuestion(agent, other, questionInput({ runId })),
+      () => service.recordAssumption(agent, other, assumptionInput({ runId })),
+      () => service.publishArtifact(agent, other, artifactInput({ runId })),
+      () => service.getContext(agent, other, { runId, task: "Review metrics", scope: {}, categories: [], maxItems: 5 }),
+    ])
+      await expect(attempt()).rejects.toMatchObject({ code: "RUN_NOT_FOUND" });
+    expect(await repository.getRun(runId)).toEqual(first.run);
+    for (const id of [project.id, other]) {
+      const run = id === project.id ? first.run : second.run;
+      const question = await service.createQuestion(agent, id, questionInput());
+      expect(question.projectId).toBe(id);
+      const publication = await service.publishArtifact(agent, id, artifactInput());
+      expect(publication.artifact.projectId).toBe(id);
+      const assumption = await service.recordAssumption(agent, id, assumptionInput({ runId: run.id }));
+      expect(assumption.projectId).toBe(id);
+    }
+  });
+
+  it("replays legacy keys only in the project that owns the record", async () => {
+    const { repository, service } = await runtime();
+    const original = await service.createQuestion(agent, project.id, questionInput());
+    const input = questionInput({ idempotencyKey: "legacy-key" });
+    await repository.saveIdempotentQuestion(
+      [agent.organizationId, agent.id, input.idempotencyKey].join(":"),
+      original.id,
+      createHash("sha256").update(JSON.stringify(input)).digest("hex"),
+    );
+    await expect(service.createQuestion(agent, project.id, input)).resolves.toMatchObject({
+      id: original.id,
+      submissionDisposition: "idempotent_replay",
+    });
+    await repository.saveProject({ ...project, id: "prj_two" });
+    const restricted = { ...agent, allProjects: false, projectIds: ["prj_two"] };
+    await expect(service.createQuestion(restricted, "prj_two", input)).resolves.toMatchObject({
+      projectId: "prj_two",
+      submissionDisposition: "created",
+    });
   });
 
   it("records a blocked run and provides a safe durable continuation into a later run", async () => {

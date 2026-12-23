@@ -5,7 +5,7 @@
 | Product name | Bridge (working name) |
 | Document status | Draft for founder review |
 | Version | 0.1 |
-| Last updated | 2026-08-07 |
+| Last updated | 2026-12-23 |
 | Initial product type | Hosted web application, API, remote MCP server, and CLI |
 
 ## 1. Executive summary
@@ -980,8 +980,8 @@ The founder delegated these selections for the private pilot. The complete ratio
 | Topic | Pilot decision |
 |---|---|
 | Agent clients | Codex first; Claude Code second |
-| Deployment | Hosted-only in AWS `ap-south-1`; dedicated or self-hosted deployment deferred |
-| Team notification | Slack, plus in-app and Amazon SES email |
+| Deployment | Local PostgreSQL validation. AWS services and hosted deployment deferred. |
+| Team notification | In-app, Slack as the first team channel, external email deferred |
 | Source control and work items | GitHub and GitHub Issues |
 | Repository configuration | Commit non-secret `.bridge/` configuration and safely generated client files |
 | First-class artifact types | PRD, ADR, API contract, and test plan |
