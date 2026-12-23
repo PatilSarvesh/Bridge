@@ -4,7 +4,7 @@
 |---|---|
 | Status | Active implementation and follow-up tracker |
 | Version | 0.1 |
-| Last updated | 2026-08-30 |
+| Last updated | 2026-12-23 |
 | Product requirements | [Bridge PRD](./bridge-prd.md) |
 | Technical design | [Bridge Technical Architecture](./technical-architecture.md) |
 | Approved choices | [Bridge Pilot Decisions](./pilot-decisions.md) |
@@ -59,11 +59,11 @@ Sizes are relative and must be re-estimated by the implementation team after tec
 
 ## 3. Working assumptions
 
-- Hosted MVP in AWS `ap-south-1` using the modular-monolith architecture.
+- Validate the modular monolith locally with PostgreSQL. AWS services and cloud deployment are deferred.
 - TypeScript pnpm/Turborepo monorepo with Next.js, Fastify, PostgreSQL, and Drizzle; the worker can adopt pg-boss or a scheduler when deployment is selected.
 - Codex is the first remote MCP client and Claude Code is the second conformance client.
 - Fixed principals remain available only in development; OIDC web/API, interactive CLI PKCE, durable organization-member administration, REST-administered/CLI-managed revocable service identities, coarse plus mapped least-privilege REST/MCP bearer capabilities, and MCP protected-resource metadata are implemented, while external token issuance, MCP-side authorization-server/token issuance, and enterprise provisioning remain.
-- In-app, Amazon SES email, and Slack notifications are P0.
+- In-app notifications and Slack remain pilot priorities. External email is deferred.
 - GitHub is the first source-control and work-item integration.
 - Human approval occurs in the Bridge web application.
 - Agent identities cannot accept decisions or approve artifact versions.
@@ -908,9 +908,9 @@ Acceptance criteria:
 
 ### BRG-092 — Deliver essential email notifications
 
-- **Priority:** P0
+- **Priority:** P1
 - **Size:** M
-- **Status:** Partial — provider-neutral safe templates, REST-managed human email preferences, a bounded secret-managed recipient directory, official AWS SES v2 sender, deployable immediate/digest worker composition, stable opaque provider tags, durable privacy-minimized delivery receipts, normalized SES bounce/complaint recording through the canonical REST boundary, feedback-aware retry suppression, one-time overdue-blocker escalation production, scheduled title-only digest batching with leases/retries, and retry/dead-letter observability are implemented; live SES account/identity, webhook signature/ingress, authenticated-link, and failure-window validation remain
+- **Status:** Partial — Provider-neutral templates, preferences, digest batching and receipts are implemented. External email is deferred pending provider selection. The existing SES adapter is inactive by default.
 - **Dependencies:** BRG-090, BRG-091
 - **PRD references:** NTF-02
 
@@ -924,12 +924,7 @@ Acceptance criteria:
 4. Ordinary events honor notification preferences. **Human-owned immediate, muted, and digest email preferences persist through the canonical REST/application path and override the injected directory default. Digest receipts receive a durable due time and recoverable lease, group only same-recipient/project titles under a stable batch key, and retry without persisting addresses; protected review mail bypasses muting.**
 5. Retry and permanent failure behavior are observable. **The email receipt and existing outbox retry/dead-letter state are returned by project-admin operations; normalized provider feedback is visible in outbox/support reads and prevents another automatic retry.**
 
-Implementation note: the controlled-pilot worker accepts `email` or `all` channel mode, resolves exact
-Bridge principal IDs through a bounded deployment-secret JSON mapping, and sends through AWS SES v2
-using the standard AWS credential chain. Addresses and credentials are never copied into Bridge
-persistence or safe logs. SES verified identities, production access, live webhook feedback ingestion and
-signature verification, IAM policy,
-hosted links, and live failure-window evidence remain deployment-owner responsibilities.
+Keep worker email disabled during local validation. The existing adapter is documented for historical reference.
 
 ### BRG-093 — Integrate one pilot team channel
 
@@ -1259,7 +1254,7 @@ Demo: Protected approval, supersession impact, cross-tenant denial, recovery, an
 | Human UI grows too broad | Delivery slices restrict the first UI to inbox, question, and decision flows |
 | Policy engine becomes a product of its own | BRG-022 starts with a limited declarative matcher |
 | Search quality is unclear | BRG-051 remains deterministic; BRG-130's synthetic benchmark rejects vector adoption at the declared threshold, while labeled pilot queries remain required before reopening it |
-| Slack integration delays core loop | In-app and SES email can support early slices, but Slack remains a P0 pilot gate |
+| Slack integration delays core loop | Use in-app notifications during local validation. |
 | Audit added too late | BRG-100 is required in the first human decision slice |
 | Specifications delay central decision loop | E8 begins only after Slice B proves durable decision reuse |
 

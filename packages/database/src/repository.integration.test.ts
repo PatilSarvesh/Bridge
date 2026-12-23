@@ -463,15 +463,35 @@ describeWithDatabase("PostgresBridgeRepository", () => {
         ]),
       );
       const service = new BridgeService(firstStore.repository);
-      const registration = await service.startRun(agent, project.id, {
+      const runInput: Parameters<BridgeService["startRun"]>[2] = {
         idempotencyKey: `run-${suffix}`,
         client: "codex",
         capability: "cli",
         taskSummary: "Verify durable PostgreSQL run provenance",
         scope: { component: "persistence" },
         externalLinks: [],
-      });
+      };
+      const registration = await service.startRun(agent, project.id, runInput);
       runId = registration.run.id;
+      const other = { ...project, id: `prj_other_${suffix}` };
+      await inTenant(firstStore.repository, project.organizationId, (repository) => repository.saveProject(other));
+      const sharedAgent = { ...agent, projectIds: [project.id, other.id] };
+      const otherRegistration = await service.startRun(sharedAgent, other.id, runInput);
+      expect(otherRegistration.run.projectId).toBe(other.id);
+      expect(otherRegistration.run.id).not.toBe(runId);
+      await expect(service.startRun(agent, project.id, runInput)).resolves.toMatchObject({
+        run: { id: runId },
+        resumeContextKey: registration.resumeContextKey,
+      });
+      await expect(
+        service.getContext(sharedAgent, other.id, {
+          runId,
+          task: "Cross-project context",
+          scope: {},
+          categories: [],
+          maxItems: 5,
+        }),
+      ).rejects.toMatchObject({ code: "RUN_NOT_FOUND" });
       const question = await service.createQuestion(agent, project.id, {
         idempotencyKey: `question-${suffix}`,
         runId,

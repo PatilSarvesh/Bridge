@@ -1325,7 +1325,10 @@ export class InMemoryBridgeRepository implements BridgeRepository {
   private readonly runVendorSessionIds = new Map<string, string>();
   private transactionTail: Promise<void> = Promise.resolve();
 
-  constructor(private readonly metrics?: BridgeMetrics) {}
+  constructor(
+    private readonly metrics?: BridgeMetrics,
+    private readonly now: () => Date = () => new Date(),
+  ) {}
 
   async checkHealth(): Promise<{ readonly backend: string }> {
     return { backend: "memory" };
@@ -1606,7 +1609,8 @@ export class InMemoryBridgeRepository implements BridgeRepository {
   async resolveServiceToken(tokenHash: string): Promise<ServiceTokenResolution | undefined> {
     const credential = await this.getServiceCredentialByTokenHash(tokenHash);
     const expiresAt = credential ? Date.parse(credential.expiresAt) : Number.NaN;
-    if (!credential || credential.revokedAt || !Number.isFinite(expiresAt) || expiresAt <= Date.now()) return undefined;
+    if (!credential || credential.revokedAt || !Number.isFinite(expiresAt) || expiresAt <= this.now().getTime())
+      return undefined;
     const principalIdentity = await this.getPrincipalIdentity(credential.principalId);
     const organizationMembership = principalIdentity
       ? await this.getOrganizationMembership(credential.organizationId, principalIdentity.id)
@@ -2143,6 +2147,32 @@ export interface BridgeReadiness {
       readonly message?: string;
     },
   ];
+}
+
+// Preserve old retry keys only when the saved resource belongs to the requested project.
+async function projectReplay<T extends { projectId: string }>(
+  principal: Principal,
+  projectId: string,
+  operation: "run" | "question" | "assumption" | "artifact",
+  clientKey: string,
+  lookup: (key: string) => Promise<T | undefined>,
+) {
+  const key =
+    "v2:" +
+    createHash("sha256")
+      .update(JSON.stringify([operation, principal.organizationId, principal.id, projectId, clientKey]))
+      .digest("hex");
+  const current = await lookup(key);
+  if (current) {
+    if (current.projectId !== projectId) throw new BridgeError("CONFLICT", "Invalid replay scope.", 409);
+    return { idempotencyKey: key, existing: current };
+  }
+  const prefix = operation === "question" ? "" : operation + ":";
+  const legacyKey = prefix + [principal.organizationId, principal.id, clientKey].join(":");
+  const legacy = await lookup(legacyKey);
+  return legacy?.projectId === projectId
+    ? { idempotencyKey: legacyKey, existing: legacy }
+    : { idempotencyKey: key, existing: undefined };
 }
 
 export class BridgeService {
@@ -4405,9 +4435,10 @@ export class BridgeService {
       );
     }
 
-    const idempotencyKey = `run:${principal.organizationId}:${principal.id}:${input.idempotencyKey}`;
     const requestHash = createHash("sha256").update(JSON.stringify(input)).digest("hex");
-    const existing = await repository.findIdempotentRun(idempotencyKey);
+    const { idempotencyKey, existing } = await projectReplay(principal, projectId, "run", input.idempotencyKey, (key) =>
+      repository.findIdempotentRun(key),
+    );
     if (existing) {
       const existingHash = await repository.getIdempotentRunRequestHash(idempotencyKey);
       if (existingHash !== requestHash) {
@@ -4621,9 +4652,14 @@ export class BridgeService {
       throw new BridgeError("VALIDATION_FAILED", "A non-human assumption requires a source run ID.", 422);
     }
 
-    const idempotencyKey = `assumption:${principal.organizationId}:${principal.id}:${input.idempotencyKey}`;
     const requestHash = createHash("sha256").update(JSON.stringify(input)).digest("hex");
-    const existing = await repository.findIdempotentAssumption(idempotencyKey);
+    const { idempotencyKey, existing } = await projectReplay(
+      principal,
+      projectId,
+      "assumption",
+      input.idempotencyKey,
+      (key) => repository.findIdempotentAssumption(key),
+    );
     if (existing) {
       const existingHash = await repository.getIdempotentAssumptionRequestHash(idempotencyKey);
       if (existingHash !== requestHash) {
@@ -4664,7 +4700,9 @@ export class BridgeService {
       );
     }
 
-    const sourceRun = input.runId ? await this.requireLinkableRun(principal, input.runId, repository) : undefined;
+    const sourceRun = input.runId
+      ? await this.requireLinkableRun(principal, projectId, input.runId, repository)
+      : undefined;
     const exactScopeDecisions = (await repository.listDecisions(projectId)).filter(
       (decision) =>
         decision.status === "active" &&
@@ -4747,7 +4785,7 @@ export class BridgeService {
       const assumptions = await repository.listAssumptions(projectId);
       const refreshed: Assumption[] = [];
       for (const assumption of assumptions) {
-        refreshed.push(await this.expireAssumptionIfDue(repository, principal, assumption));
+        refreshed.push(await this.expireAssumptionIfDue(repository, assumption));
       }
       return refreshed;
     });
@@ -4756,7 +4794,7 @@ export class BridgeService {
   async getAssumption(principal: Principal, assumptionId: string): Promise<Assumption> {
     return this.tenantTransaction(principal, async (repository) => {
       const assumption = await this.requireAssumption(principal, assumptionId, repository);
-      return this.expireAssumptionIfDue(repository, principal, assumption);
+      return this.expireAssumptionIfDue(repository, assumption);
     });
   }
 
@@ -4765,20 +4803,9 @@ export class BridgeService {
       async (repository) => {
         let expiredCount = 0;
         for (const organization of await repository.listOrganizations()) {
-          const maintenancePrincipal: Principal = {
-            id: "bridge-worker",
-            type: "integration",
-            organizationId: organization.id,
-            projectIds: [],
-            allProjects: true,
-            roles: ["system-maintenance"],
-            displayName: "Bridge worker",
-          };
           for (const project of await repository.listProjects(organization.id)) {
             for (const assumption of await repository.listAssumptions(project.id)) {
-              const refreshed = await this.expireAssumptionIfDue(repository, maintenancePrincipal, assumption, {
-                notify: true,
-              });
+              const refreshed = await this.expireAssumptionIfDue(repository, assumption);
               if (refreshed.status === "expired" && assumption.status === "active") expiredCount += 1;
             }
           }
@@ -5061,9 +5088,14 @@ export class BridgeService {
   ): Promise<QuestionSubmission> {
     const project = await this.requireProject(principal, projectId, repository);
     this.assertSecretSafe("question", input);
-    const idempotencyKey = `${principal.organizationId}:${principal.id}:${input.idempotencyKey}`;
     const requestHash = createHash("sha256").update(JSON.stringify(input)).digest("hex");
-    const existing = await repository.findIdempotentQuestion(idempotencyKey);
+    const { idempotencyKey, existing } = await projectReplay(
+      principal,
+      projectId,
+      "question",
+      input.idempotencyKey,
+      (key) => repository.findIdempotentQuestion(key),
+    );
     if (existing) {
       const existingHash = await repository.getIdempotentRequestHash(idempotencyKey);
       if (existingHash !== requestHash) {
@@ -5093,7 +5125,9 @@ export class BridgeService {
     }
     const dueAt = parsedDueAt === undefined ? undefined : new Date(parsedDueAt).toISOString();
     const routing = await this.resolveQuestionRouting(repository, project, input, policy);
-    const sourceRun = input.runId ? await this.requireLinkableRun(principal, input.runId, repository) : undefined;
+    const sourceRun = input.runId
+      ? await this.requireLinkableRun(principal, projectId, input.runId, repository)
+      : undefined;
 
     const effectiveBlocking = input.blocking || ["block", "protected_approval"].includes(policy.action);
     const reusable = await this.findReusableQuestion(
@@ -6996,23 +7030,30 @@ export class BridgeService {
   ): Promise<ArtifactPublication> {
     const project = await this.requireProject(principal, projectId, repository);
     this.assertSecretSafe("artifact", input);
-    const idempotencyKey = `artifact:${principal.organizationId}:${principal.id}:${input.idempotencyKey}`;
     const requestHash = createHash("sha256").update(JSON.stringify(input)).digest("hex");
-    const existingVersionId = await repository.getIdempotentArtifactVersionId(idempotencyKey);
-    if (existingVersionId) {
+    const { idempotencyKey, existing } = await projectReplay(
+      principal,
+      projectId,
+      "artifact",
+      input.idempotencyKey,
+      async (key) => {
+        const versionId = await repository.getIdempotentArtifactVersionId(key);
+        if (!versionId) return undefined;
+        const artifact = await repository.getArtifactByVersionId(versionId);
+        const version = artifact?.versions.find((candidate) => candidate.id === versionId);
+        if (!artifact || !version)
+          throw new BridgeError("CONFLICT", "The idempotent specification version is no longer available.", 409);
+        return { projectId: artifact.projectId, artifact, version };
+      },
+    );
+    if (existing) {
       const existingHash = await repository.getIdempotentArtifactRequestHash(idempotencyKey);
       if (existingHash !== requestHash) {
         this.recordIdempotency("artifact_publish", "conflict");
         throw new BridgeError("CONFLICT", "The idempotency key was reused with a different request.", 409);
       }
-      const existingArtifact = await repository.getArtifactByVersionId(existingVersionId);
-      const existingVersion = existingArtifact?.versions.find((version) => version.id === existingVersionId);
-      if (!existingArtifact || !existingVersion) {
-        this.recordIdempotency("artifact_publish", "conflict");
-        throw new BridgeError("CONFLICT", "The idempotent specification version is no longer available.", 409);
-      }
       this.recordIdempotency("artifact_publish", "replayed");
-      return { artifact: existingArtifact, version: existingVersion };
+      return { artifact: existing.artifact, version: existing.version };
     }
 
     for (const decisionId of input.citedDecisionIds) {
@@ -7042,7 +7083,9 @@ export class BridgeService {
     }
 
     const timestamp = this.now().toISOString();
-    const sourceRun = input.runId ? await this.requireLinkableRun(principal, input.runId, repository) : undefined;
+    const sourceRun = input.runId
+      ? await this.requireLinkableRun(principal, projectId, input.runId, repository)
+      : undefined;
     const artifactId = existingArtifact?.id ?? `art_${this.id()}`;
     const reviewerResolution = await this.resolveArtifactReviewers(repository, project, input, existingArtifact);
     const reviewerIds = reviewerResolution.reviewerIds;
@@ -7623,13 +7666,15 @@ export class BridgeService {
   }> {
     await this.requireProject(principal, projectId, repository);
     this.assertSecretSafe("context", query);
-    const sourceRun = query.runId ? await this.requireLinkableRun(principal, query.runId, repository) : undefined;
+    const sourceRun = query.runId
+      ? await this.requireLinkableRun(principal, projectId, query.runId, repository)
+      : undefined;
     const activeDecisions = (await repository.listDecisions(projectId)).filter(
       (decision) => decision.status === "active",
     );
     const assumptions: Assumption[] = [];
     for (const assumption of await repository.listAssumptions(projectId)) {
-      assumptions.push(await this.expireAssumptionIfDue(repository, principal, assumption));
+      assumptions.push(await this.expireAssumptionIfDue(repository, assumption));
     }
     const artifacts = await repository.listArtifacts(projectId);
     const normalizedWorkItem = query.scope.workItem?.trim().toLowerCase();
@@ -7828,16 +7873,20 @@ export class BridgeService {
     return decision;
   }
 
-  private async expireAssumptionIfDue(
-    repository: BridgeRepository,
-    principal: Principal,
-    assumption: Assumption,
-    options: { readonly notify?: boolean } = {},
-  ): Promise<Assumption> {
+  private async expireAssumptionIfDue(repository: BridgeRepository, assumption: Assumption): Promise<Assumption> {
     const timestamp = this.now().toISOString();
     if (assumption.status !== "active" || Date.parse(assumption.expiresAt) > Date.parse(timestamp)) {
       return assumption;
     }
+    const principal: Principal = {
+      id: "bridge-worker",
+      type: "integration",
+      organizationId: assumption.organizationId,
+      projectIds: [],
+      allProjects: true,
+      roles: ["system-maintenance"],
+      displayName: "Bridge worker",
+    };
     const expired: Assumption = {
       ...assumption,
       status: "expired",
@@ -7855,23 +7904,21 @@ export class BridgeService {
       assumption.id,
       timestamp,
     );
-    if (options.notify) {
-      const project = await repository.getProject(assumption.projectId);
-      if (project) {
-        await this.notify(
-          repository,
-          principal,
-          assumption.projectId,
-          [...project.decisionOwnerIds, assumption.createdById],
-          {
-            type: "assumption_expired",
-            title: "Assumption expired",
-            body: `The assumption “${assumption.statement}” expired and is no longer supplied as agent context.`,
-            targetType: "assumption",
-            targetId: assumption.id,
-          },
-        );
-      }
+    const project = await repository.getProject(assumption.projectId);
+    if (project) {
+      await this.notify(
+        repository,
+        principal,
+        assumption.projectId,
+        [...project.decisionOwnerIds, assumption.createdById],
+        {
+          type: "assumption_expired",
+          title: "Assumption expired",
+          body: `The assumption “${assumption.statement}” expired and is no longer supplied as agent context.`,
+          targetType: "assumption",
+          targetId: assumption.id,
+        },
+      );
     }
     return expired;
   }
@@ -8287,10 +8334,12 @@ export class BridgeService {
 
   private async requireLinkableRun(
     principal: Principal,
+    projectId: string,
     runId: string,
     repository: BridgeRepository,
   ): Promise<AgentRun> {
     const run = await this.requireRun(principal, runId, repository);
+    if (run.projectId !== projectId) throw new BridgeError("RUN_NOT_FOUND", "Agent run not found.", 404);
     const mayLink =
       run.agentId === principal.id ||
       (principal.type === "human" && principalHasRole(principal, "project-admin", run.projectId));

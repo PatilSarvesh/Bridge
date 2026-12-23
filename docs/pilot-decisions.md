@@ -122,7 +122,7 @@ Administrators may configure stricter policy but cannot silently weaken these de
 
 ### PILOT-013 — Human notification channels
 
-**Decision:** Provide in-app notifications, email through Amazon SES, and Slack as the first team-channel integration.
+**Decision:** Use durable in-app notifications for local testing. Slack remains the first team channel. SES is deferred and no replacement email provider has been selected.
 
 **Rationale:** In-app provides durable state, email provides a universal fallback, and Slack is the first collaborative notification surface. Final protected acceptance remains in Bridge.
 
@@ -183,7 +183,7 @@ CLI and MCP call the same API and application policies. Repository snapshots inc
 | Data access | Drizzle ORM plus reviewed SQL migrations |
 | Database | PostgreSQL with row-level security |
 | Queue | pg-boss backed by PostgreSQL |
-| Object storage | Amazon S3 |
+| Object storage | Deferred. Markdown bodies remain in PostgreSQL. |
 | Validation/contracts | JSON Schema-compatible TypeScript schemas shared across transports |
 | Testing | Unit, PostgreSQL integration, REST/MCP contract, and Playwright end-to-end tests |
 
@@ -191,17 +191,7 @@ CLI and MCP call the same API and application policies. Repository snapshots inc
 
 ### PILOT-018 — Hosting
 
-**Decision:** Ship the hosted pilot in AWS `ap-south-1` using:
-
-- ECS Fargate for web, API, MCP, and worker processes
-- Application Load Balancer for HTTP ingress
-- RDS PostgreSQL with automated backups and point-in-time recovery
-- S3 for artifact objects
-- SES for email
-- Secrets Manager and KMS for credentials and encryption keys
-- CloudWatch plus OpenTelemetry for logs, metrics, and traces
-
-Use one primary region during the pilot. Add regional deployment or data residency only after customer requirements justify it.
+**Decision (superseding the AWS selection):** Validate Bridge locally with isolated PostgreSQL. AWS services and deployment are out of scope. Hosting, region, object storage and email provider selection remain open. The existing SES adapter stays inactive unless explicitly configured.
 
 ### PILOT-019 — Identity and OAuth (reopened)
 
@@ -240,11 +230,11 @@ The first slice includes durable organizations, OIDC identities, active/disabled
 
 ### PILOT-022 — Artifact storage threshold
 
-**Decision:** Store Markdown artifact bodies up to 256 KiB in PostgreSQL. Store larger bodies and all binary attachments in S3. Every body receives a content hash and immutable version record.
+**Decision:** Store Markdown artifact bodies up to 256 KiB in PostgreSQL. Defer larger bodies and binary attachments. Preserve immutable versions and content hashes.
 
 ### PILOT-023 — Deployment model
 
-**Decision:** Offer hosted-only deployment for the private pilot. Design tenant isolation and infrastructure interfaces so a dedicated or self-hosted enterprise deployment remains possible later, but do not build it now.
+**Decision:** Defer deployment model selection until a pilot environment is approved.
 
 ## 5. UX decisions
 
@@ -292,7 +282,7 @@ The following items are no longer blocked by founder input:
 - BRG-001 — Pilot selections are resolved by this document.
 - BRG-010, BRG-013, BRG-060 — Deferred; organization onboarding and authentication are outside the active implementation scope.
 - BRG-052, BRG-062 — Codex is the first MCP/adapter client; Claude Code is second.
-- BRG-092 — Amazon SES is the email provider.
+- BRG-092 — Defer external email delivery pending provider selection.
 - BRG-093 — Slack is the pilot team channel.
 - BRG-125 and BRG-126 — GitHub is selected; GitHub Issues serves as the initial work-item source.
 
@@ -300,7 +290,7 @@ The following items are no longer blocked by founder input:
 
 Revisit these decisions only if one of the following occurs:
 
-- A pilot customer cannot use the hosted AWS region for legal or security reasons.
+- A pilot requires a hosting region or external notification provider.
 - Codex or Claude Code cannot complete the conformance workflow using the selected OAuth design.
 - Auth0 cannot meet required MCP client-registration or organization semantics in an implementation spike.
 - PostgreSQL retrieval fails agreed relevance tests on the pilot corpus.

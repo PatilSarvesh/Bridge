@@ -4,7 +4,7 @@
 |---|---|
 | Status | Approved MVP baseline; implementation validation required |
 | Version | 0.1 |
-| Last updated | 2026-08-30 |
+| Last updated | 2026-12-23 |
 | Related documents | [Bridge PRD](./bridge-prd.md), [Pilot Decisions](./pilot-decisions.md) |
 | Architecture stage | MVP and controlled pilot |
 
@@ -50,10 +50,10 @@ The founder-delegated pilot decisions select the following stack. A component sh
 | Database | PostgreSQL | Transactions, relational integrity, JSONB, text search, and row-level security |
 | SQL access | Drizzle ORM plus reviewed SQL migrations | Typed queries with control over constraints and tenant policies |
 | Job queue | Typed PostgreSQL outbox claim/lease/retry cycle now; pg-boss remains an optional scheduler/queue adapter | Durable downstream intents without requiring MCP or a separate broker in the prototype |
-| Artifact storage | Amazon S3 | Durable versioned bodies and attachments |
-| Email | Amazon SES behind a notification adapter | Assignment and decision notifications |
+| Artifact storage | PostgreSQL | Immutable Markdown bodies. External object storage deferred. |
+| Email | Provider-neutral adapter | External delivery deferred. SES is inactive by default. |
 | Authentication | OIDC web/API plus public-client CLI PKCE, revocable service credentials, and coarse/mapped REST/MCP bearer capabilities | Server-side membership remains authoritative; external scope issuance and MCP-side token issuance remain |
-| Hosting | AWS ECS Fargate, RDS PostgreSQL, S3, and an Application Load Balancer | One credible hosted deployment boundary for the pilot |
+| Hosting | Local PostgreSQL validation | Hosting decision deferred |
 | Observability | OpenTelemetry with CloudWatch | End-to-end MCP/API/job correlation in the selected cloud |
 
 ### 3.1 Current persistence implementation checkpoint
@@ -772,13 +772,9 @@ REST routes and MCP tools require the matching mapped family before application 
 
 ### 13.4 Idempotency
 
-The MCP gateway derives or accepts an idempotency key from:
+For runs, questions, assumptions and specification publication, the application derives a versioned key from the operation, organization, principal, project and client key. The stored record references the result and request hash. A different payload under the same scoped key returns `CONFLICT`. Legacy keys replay only when the referenced resource belongs to the requested project. Run links on these writes and context queries must stay within the project.
 
-```text
-organization + agent identity + run ID + tool + client idempotency key
-```
-
-The stored idempotency record includes request hash, response status, response reference IDs, and expiry. Reuse with a different request hash returns `CONFLICT`.
+The first worker cycle or authorized list, detail or context read to observe an overdue active assumption records automatic expiry under the system identity. The status change, audit, notifications and outbox writes share a transaction. Later observations skip expired records.
 
 ## 14. Context retrieval pipeline
 
@@ -1221,20 +1217,9 @@ bridge-worker
 
 Migrations run as an explicit release job before compatible application rollout. Prefer backward-compatible expand/migrate/contract database changes.
 
-### 24.4 Selected production infrastructure
+### 24.4 Deployment scope
 
-The private pilot runs in AWS `ap-south-1`:
-
-- ECS Fargate services for `bridge-web`, `bridge-api`, and `bridge-mcp`.
-- An ECS Fargate worker service for background jobs.
-- Application Load Balancer with TLS termination and service routing.
-- RDS PostgreSQL with automated backups and point-in-time recovery.
-- S3 with versioning and lifecycle rules for artifact objects.
-- SES for transactional email.
-- Secrets Manager and KMS for credentials and encryption keys.
-- CloudWatch with OpenTelemetry collection for logs, metrics, and traces.
-
-The pilot is hosted-only and single-region. Dedicated, regional, and self-hosted deployment remain architectural options but are not MVP deliverables.
+Use local PostgreSQL for current validation. AWS services and deployment are deferred under PILOT-018. The existing optional SES adapter is outside the active plan. A future hosting decision must address transport, recovery, secrets, monitoring and data location.
 
 ## 25. Testing strategy
 
@@ -1320,13 +1305,13 @@ The founder-level choices are resolved in the pilot decision record. Implementat
 1. Codex and Claude Code can invoke the same MCP tool schemas using the prototype principal seam.
 2. CLI-only agents can complete the same context, question, wait, and accepted-answer loop without MCP.
 3. Repository snapshots preserve decision IDs, provenance, freshness metadata, and approved content accurately.
-4. RDS PostgreSQL row-level security and application scope checks prevent every tested cross-tenant path.
-5. ECS and the Application Load Balancer preserve the required Streamable HTTP MCP behavior and timeouts.
+4. PostgreSQL row-level security and application scope checks prevent every tested cross-tenant path.
+5. Any future ingress preserves Streamable HTTP behavior and timeouts when MCP is enabled.
 6. PostgreSQL full-text and trigram retrieval meet the pilot relevance benchmark without embeddings.
 7. The limited declarative policy schema expresses every protected-category rule in the pilot decision record.
 8. The 256 KiB PostgreSQL artifact-body threshold behaves correctly across API, MCP, diff, and approval workflows.
 9. GitHub metadata access is sufficient for links and direct impact without repository source-content access.
-10. AWS `ap-south-1` satisfies the selected design partners' latency and data-location expectations.
+10. Any future hosting location meets pilot latency and data-location requirements.
 
 Repository validation now combines a real Biome formatter/linter with the dependency-free architecture gates: `pnpm check` runs changed-file formatting and linting against `main`, full-repository whitespace checks, package-boundary and direct-import policy checks, generated Zod request-schema compatibility, reviewed REST/MCP response-contract and transport-surface baselines, and the high-confidence secret gate before workspace checks. CI also runs `pnpm dependency:check`, which adds a production dependency audit. `config/package-boundaries.json` and `config/dependency-policy.json` make workspace direction, direct dependency declarations, and forbidden transport/infrastructure imports executable. `config/contract-schema-baseline.json` snapshots every exported Zod contract as draft-2020-12 JSON Schema, while `config/transport-contract-baseline.json` records the reviewed REST/MCP request and response contract categories. Contract changes must use the explicit `pnpm contracts:baseline:update` command in the same reviewed change; the gate never mutates baselines during ordinary checks.
 
