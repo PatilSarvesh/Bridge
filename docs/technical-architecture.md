@@ -98,6 +98,8 @@ flowchart LR
 
 ### 5.1 Web application
 
+The client page owns the shell. Its private `_dashboard` folder contains tab selection, feature views, shared models, formatting and the REST client. Keep state hooks mounted above the active view so switching tabs does not discard drafts. The dashboard hook coordinates project selection, authentication, data refresh and cross-tab navigation; question actions, artifact reviews, inbox URL filters, ownership, policy and audit each have dedicated hooks. Server-side policy remains authoritative.
+
 Responsibilities:
 
 - Prototype navigation and dynamic registered-project selection.
