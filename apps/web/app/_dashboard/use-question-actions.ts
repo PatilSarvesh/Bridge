@@ -49,9 +49,10 @@ export function useQuestionActions({
   const [reviewRationale, setReviewRationale] = useState("");
   const [overrideRationale, setOverrideRationale] = useState("");
   const [overrideReason, setOverrideReason] = useState("");
-  const [rationale, setRationale] = useState(
-    "Retry only transient failures with bounded exponential backoff and idempotency keys.",
-  );
+  const [rationale, setRationale] = useState("");
+  useEffect(() => {
+    setRationale("");
+  }, [activePrincipalId, selectedQuestion?.id]);
   useEffect(() => {
     if (selectedQuestion) {
       setSelectedOption(selectedQuestion.recommendationKey ?? selectedQuestion.options[0]?.key);

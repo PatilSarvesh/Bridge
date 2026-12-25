@@ -23,9 +23,7 @@ export function useArtifactReview({
   selectedArtifact,
   loadArtifacts,
 }: Dependencies) {
-  const [approvalRationale, setApprovalRationale] = useState(
-    "The specification accurately records the accepted approach and its operational constraints.",
-  );
+  const [approvalRationale, setApprovalRationale] = useState("");
   const [artifactReviewStatus, setArtifactReviewStatus] = useState<"commented" | "changes_requested">("commented");
   const [artifactReviewBody, setArtifactReviewBody] = useState("");
   const [artifactDiffFromVersionId, setArtifactDiffFromVersionId] = useState("");
@@ -35,7 +33,8 @@ export function useArtifactReview({
   useEffect(() => {
     setArtifactReviewStatus("commented");
     setArtifactReviewBody("");
-  }, [selectedArtifactVersion?.id]);
+    setApprovalRationale("");
+  }, [activePrincipalId, selectedArtifactVersion?.id]);
 
   useEffect(() => {
     const versions = selectedArtifact?.versions ?? [];
