@@ -12,9 +12,9 @@ import {
 } from "@bridge/domain";
 
 import type { BridgeRepository } from "../ports/repository.js";
-import type { QuestionWorkflowEffects } from "./workflow-effects.js";
+import type { WorkflowEffects } from "../shared/workflow-effects.js";
 
-export interface AcceptanceDependencies extends QuestionWorkflowEffects {
+export interface AcceptanceDependencies extends WorkflowEffects {
   requireQuestion(principal: Principal, questionId: string, repository: BridgeRepository): Promise<Question>;
   assertProjectOperator(principal: Principal, action: string, projectId?: string): void;
   queueAutomaticRunContinuations(

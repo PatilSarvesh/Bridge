@@ -80,6 +80,16 @@ function isTypeOnlyImport(contents, specifier) {
   return new RegExp(`\\bimport\\s+type\\b[\\s\\S]{0,400}?from\\s+["']${escaped}["']`).test(contents);
 }
 
+// Internal workflows must use ports, never the service entry point or concrete adapters.
+function bypassesApplicationBoundary(filePath, specifier) {
+  const source = filePath.replaceAll("\\", "/");
+  if (!/^packages\/application\/src\/(questions|decisions|shared|ports)\//.test(source)) return false;
+  if (packageNameForSpecifier(specifier) === "@bridge/application") return true;
+  if (!specifier.startsWith(".")) return false;
+  const target = path.posix.join(path.posix.dirname(source), specifier);
+  return !/^packages\/application\/src\/(questions|decisions|shared|ports)\//.test(target);
+}
+
 export function dependencyViolationsForSource({
   packageName,
   filePath,
@@ -98,6 +108,12 @@ export function dependencyViolationsForSource({
   const forbidden = new Set(forbiddenImports[packageName] ?? []);
 
   for (const specifier of importSpecifiers(contents)) {
+    if (!developmentFile && packageName === "@bridge/application" && bypassesApplicationBoundary(filePath, specifier)) {
+      violations.push(
+        `${filePath}: application module may not import ${specifier}; use repository ports or workflow modules`,
+      );
+      continue;
+    }
     if (specifier.startsWith(".") || specifier.startsWith("/") || isBuiltinSpecifier(specifier)) continue;
     const dependencyName = packageNameForSpecifier(specifier);
     if (forbidden.has(dependencyName)) {

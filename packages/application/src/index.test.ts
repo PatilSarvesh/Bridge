@@ -3611,6 +3611,35 @@ describe("Bridge decision workflow", () => {
     ]);
   });
 
+  it("checks comment authorship before version and rejects stale or unchanged edits without writes", async () => {
+    const { repository, service } = await runtime();
+    const question = await service.createQuestion(agent, project.id, questionInput());
+    const comment = await service.addQuestionComment(contributor, question.id, {
+      expectedVersion: question.version,
+      body: "Does the retry budget apply per transfer?",
+    });
+    const before = await service.getQuestion(contributor, question.id);
+    const audit = await repository.listAuditEvents(project.id);
+    const staleEdit = { expectedVersion: question.version, body: "Does the retry budget apply per batch?" };
+
+    await expect(service.editQuestionComment(owner, question.id, comment.id, staleEdit)).rejects.toMatchObject({
+      code: "FORBIDDEN",
+    });
+    await expect(service.editQuestionComment(contributor, question.id, comment.id, staleEdit)).rejects.toMatchObject({
+      code: "CONFLICT",
+      details: { expectedVersion: question.version, currentVersion: before.version },
+    });
+    await expect(
+      service.editQuestionComment(contributor, question.id, comment.id, {
+        expectedVersion: before.version,
+        body: comment.body,
+      }),
+    ).rejects.toMatchObject({ code: "CONFLICT" });
+
+    expect(await service.getQuestion(contributor, question.id)).toEqual(before);
+    expect(await repository.listAuditEvents(project.id)).toEqual(audit);
+  });
+
   it("supports audited question edits, human mentions, clarification requests, and governed reopen", async () => {
     const { repository, service } = await runtime();
     await seedOwnershipMembers(repository);
@@ -4746,6 +4775,24 @@ describe("Bridge decision workflow", () => {
     expect(
       (await service.listQuestionInbox(owner, project.id, { due: "none" })).map((question) => question.id),
     ).toEqual([blockingQuestion.id]);
+  });
+
+  it("denies protected review to an agent even with the required reviewer role", async () => {
+    const { repository, service } = await runtime();
+    const question = await service.createQuestion(agent, project.id, questionInput({ category: "privacy" }));
+    expect(question.requiredReviewerRoles).toContain("security-reviewer");
+    const audit = await repository.listAuditEvents(project.id);
+
+    await expect(
+      service.reviewQuestion({ ...agent, roles: ["security-reviewer"] }, question.id, {
+        expectedVersion: question.version,
+        status: "approved",
+        rationale: "The retention period is bounded.",
+      }),
+    ).rejects.toMatchObject({ code: "FORBIDDEN" });
+
+    expect(await service.getQuestion(owner, question.id)).toMatchObject({ version: question.version, reviews: [] });
+    expect(await repository.listAuditEvents(project.id)).toEqual(audit);
   });
 
   it("records a separate protected-question review before owner acceptance", async () => {

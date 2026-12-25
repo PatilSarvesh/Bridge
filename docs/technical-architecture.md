@@ -439,6 +439,10 @@ State transitions are domain commands, not arbitrary update endpoints.
 
 ### 10.1 Question commands
 
+Protected reviews, proposals, comments and revision writes use the collaboration module. Policy evaluation reads project policy and applies the built-in safety floors. Routing separately resolves owner and reviewer targets from project ownership. Both use read-only repository capabilities. Service callbacks supply access checks, audit and notification effects within the active transaction.
+
+The dependency policy checks static imports and re-exports in application questions, decisions, ports and shared modules. These modules must not import the service entry point or concrete adapters. Keep shared contracts in ports or shared modules.
+
 BridgeService opens one tenant transaction per command. The creation workflow checks project access before replay, then applies policy and routing before reuse or creation. Run links, audit events and notifications use the same transaction. The shared project replay helper preserves project-scoped keys and validates legacy records against the requested project.
 
 Ordinary acceptance and protected administrative overrides share the acceptance workflow. The override path requires operator authority, a protected question and the expected version. Both paths persist the human response, decision, audit, notifications and eligible run continuations together. These modules are internal to the application, not new transport entry points.
@@ -526,6 +530,8 @@ Artifact publication accepts optional direct reviewer IDs, project roles, and co
 Formal specification reviewers may append `commented` or `changes_requested` feedback to the current draft/in-review version, while the approval command appends an `approved` review carrying that human's rationale. Approval status is server-derived as pending, blocked, or satisfied from distinct human IDs; partial quorum never enters context. A change request never edits the Markdown body and permanently blocks approval of that exact version; the author publishes a new version with an empty review history, while any previously approved version remains authoritative until a replacement is approved.
 
 ### 11.3 Change decision lifecycle
+
+The lifecycle module shares the same bounded impact calculation between read-only previews and lifecycle writes. Preview receives only the five list operations it needs; the write workflow also receives the transaction and service callbacks for authorization, audit and notifications.
 
 1. Lock and version-check the active decision.
 2. Require its human owner, a configured project decision owner, or a project administrator.
