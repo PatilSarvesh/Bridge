@@ -37,6 +37,16 @@ pnpm pilot:onboarding
 
 Both URLs must use the same port on `127.0.0.1` and the database name `bridge_test`. Use a separate bootstrap login and the non-superuser `bridge_runtime` login. The check starts a loopback API, registers a fresh CLI project, retries a blocking question, verifies agent denial and simulated human acceptance, then reopens the API and database pool before checking the continuation and approved context. This does not replace a live human exercise or staging evidence.
 
+### Dashboard approval check
+
+Use the same disposable cluster, test URLs and build as above. Install Google Chrome and leave port 4000 free. Build with `NEXT_PUBLIC_BRIDGE_API_URL` unset or set to `http://127.0.0.1:4000` (Next.js embeds this at build time), then run:
+
+```bash
+pnpm pilot:browser
+```
+
+This starts its own loopback API and Next.js server and drives headless Chrome in an isolated browser context. It does not use a signed-in browser profile. It repeats the real CLI handoff, choosing a non-recommended answer through the dashboard. It checks that blank and short explanations cannot be submitted, posts review feedback, verifies drafts cannot be pulled, and approves the exact specification version. After the API restarts, the CLI checks approved context, manifest identity, content hash and exported Markdown. The temporary workspace and test processes are cleaned up; synthetic records remain in the test database.
+
 ## Repeatable local evidence
 
 Run the guarded local sequence when Docker PostgreSQL is available. It requires explicit loopback targets so a local readiness run cannot accidentally use a shared or production database:

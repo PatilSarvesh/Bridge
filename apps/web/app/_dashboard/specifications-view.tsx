@@ -464,6 +464,9 @@ export function SpecificationsView({
                     <label htmlFor="approval-rationale">Required approval rationale</label>
                     <textarea
                       id="approval-rationale"
+                      required
+                      maxLength={5000}
+                      placeholder="Explain your approval in at least 10 characters."
                       value={approvalRationale}
                       onChange={(event) => setApprovalRationale(event.target.value)}
                     />
