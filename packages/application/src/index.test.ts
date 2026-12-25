@@ -2845,6 +2845,32 @@ describe("Bridge decision workflow", () => {
     );
   });
 
+  it("audits reuse once without repeating assignment and creates a separate question for a different owner", async () => {
+    const { service } = await runtime();
+    const original = await service.createQuestion(agent, project.id, questionInput());
+    const retry = questionInput({ idempotencyKey: "question-reuse-key" });
+    const reused = await service.createQuestion(agent, project.id, retry);
+    expect(reused).toMatchObject({ id: original.id, submissionDisposition: "reused_pending" });
+    expect(await service.createQuestion(agent, project.id, retry)).toMatchObject({
+      id: original.id,
+      submissionDisposition: "idempotent_replay",
+    });
+    const audit = await service.listProjectAudit(owner, project.id, { subjectId: original.id, offset: 0, limit: 10 });
+    expect(audit.items.map((event) => event.action).sort()).toEqual(["question.created", "question.reused"]);
+    expect(await service.listNotifications(owner, { projectId: project.id })).toMatchObject([
+      { type: "question_assigned", targetId: original.id },
+    ]);
+
+    const separate = await service.createQuestion(
+      agent,
+      project.id,
+      questionInput({ idempotencyKey: "question-other-owner", intendedOwnerIds: [qaLead.id] }),
+    );
+    expect(separate.id).not.toBe(original.id);
+    expect(separate).toMatchObject({ submissionDisposition: "created", ownerIds: [qaLead.id] });
+    expect(await service.getQuestion(owner, original.id)).toMatchObject({ ownerIds: [owner.id] });
+  });
+
   it("suggests related questions and reuses exact questions across agent runs", async () => {
     const { service } = await runtime();
     const firstRun = await service.startRun(agent, project.id, {
@@ -3074,6 +3100,48 @@ describe("Bridge decision workflow", () => {
     expect(afterAcceptance[0]!.questions.map((question) => question.id)).toEqual(
       expect.arrayContaining([first.id, second.id]),
     );
+  });
+
+  it("keeps a contributor proposal advisory and records only the owner's acceptance", async () => {
+    const { service } = await runtime();
+    const question = await service.createQuestion(agent, project.id, questionInput());
+    const proposal = await service.proposeAnswer(contributor, question.id, {
+      optionKey: "all",
+      answer: "Retry every failure.",
+      rationale: "This avoids needing to classify failures.",
+    });
+    const acceptance = { optionKey: "transient", rationale: "Permanent failures require manual review." };
+    const pending = await service.getQuestion(owner, question.id);
+    await expect(service.acceptAnswer(contributor, question.id, acceptance)).rejects.toMatchObject({
+      code: "FORBIDDEN",
+    });
+    expect(await service.getQuestion(owner, question.id)).toEqual(pending);
+    expect(await service.listDecisions(owner, project.id)).toEqual([]);
+
+    const decision = await service.acceptAnswer(owner, question.id, acceptance);
+    await expect(service.acceptAnswer(owner, question.id, acceptance)).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(await service.getQuestion(owner, question.id)).toMatchObject({
+      status: "accepted",
+      version: pending.version + 1,
+      decisionId: decision.id,
+      acceptedResponseId: decision.sourceResponseId,
+      responses: [
+        { id: proposal.id, authorId: contributor.id },
+        { id: decision.sourceResponseId, authorId: owner.id, ...acceptance },
+      ],
+    });
+    expect(await service.listDecisions(owner, project.id)).toMatchObject([
+      { id: decision.id, ownerId: owner.id, questionId: question.id, answer: "Retry transient failures" },
+    ]);
+    const audit = await service.listProjectAudit(owner, project.id, {
+      action: "decision.accepted",
+      offset: 0,
+      limit: 10,
+    });
+    expect(audit.items).toMatchObject([{ actorId: owner.id, subjectId: decision.id }]);
+    expect(await service.listNotifications(contributor, { projectId: project.id })).toMatchObject([
+      { type: "question_accepted", targetType: "decision", targetId: decision.id },
+    ]);
   });
 
   it("requires human approval and exposes the accepted decision as later context", async () => {

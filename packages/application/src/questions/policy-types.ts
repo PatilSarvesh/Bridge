@@ -1,5 +1,14 @@
-import type { PolicyAction, Risk } from "@bridge/contracts";
+import type { PolicyAction, Risk, Scope } from "@bridge/contracts";
 import type { QuestionRoutingExplanation } from "@bridge/domain";
+
+export interface PolicyEvaluationInput {
+  readonly operation: "assumption" | "question";
+  readonly category: string;
+  readonly scope: Scope;
+  readonly declaredRisk: Risk;
+  readonly reversible: boolean;
+  readonly blocking: boolean;
+}
 
 export interface PolicyEvaluation {
   readonly action: PolicyAction;
