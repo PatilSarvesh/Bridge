@@ -60,8 +60,6 @@ import type {
   RecordOutboxDeliveryFeedbackInput,
   ReplaceProjectOwnershipInput,
   ReplaceProjectPolicyInput,
-  PolicyAction,
-  Risk,
 } from "@bridge/contracts";
 import {
   ADAPTER_DIAGNOSTIC_HISTORY_LIMIT,
@@ -101,18 +99,14 @@ import {
   type Question,
   type QuestionAssignmentHistoryEntry,
   type QuestionComment,
-  type QuestionCommentRevision,
   type QuestionInboxItem,
   type QuestionReview,
   type QuestionRouteSource,
   type QuestionRoutingExplanation,
   type QuestionResponse,
-  type QuestionResponseRevision,
-  type QuestionLink,
   type Notification,
   type NotificationPreference,
   type NotificationDeliveryFeedback,
-  type Organization,
   type OrganizationAuditEvent,
   type OrganizationMembership,
   type OutboxDelivery,
@@ -140,6 +134,12 @@ import {
 } from "@bridge/observability";
 
 import { detectSecret } from "./content-security.js";
+import {
+  calculateDecisionImpact,
+  changeDecisionLifecycleInTransaction,
+  type DecisionLifecycleChange,
+  type DecisionLifecycleImpact,
+} from "./decisions/lifecycle.js";
 import { type DecisionConflict, listDecisionConflicts, listDecisions } from "./decisions/queries.js";
 
 import type {
@@ -151,10 +151,30 @@ import type {
 } from "./ports/repository.js";
 
 import { acceptAnswerInTransaction, type AcceptanceDependencies } from "./questions/acceptance.js";
+import {
+  type CollaborationDependencies,
+  reviewQuestionInTransaction,
+  addQuestionCommentInTransaction,
+  proposeAnswerInTransaction,
+  editQuestionResponseInTransaction,
+  editQuestionCommentInTransaction,
+} from "./questions/collaboration.js";
 import { createQuestionInTransaction, type QuestionSubmission } from "./questions/creation.js";
 import { calculateQuestionMatches, type QuestionMatch } from "./questions/matching.js";
-import type { PolicyEvaluation, PolicyEvaluationInput, RoutingResolution } from "./questions/policy-types.js";
-import type { AuditMetadata, NotificationDraft, QuestionWorkflowEffects } from "./questions/workflow-effects.js";
+import {
+  DEFAULT_PROTECTED_POLICY_RULES,
+  evaluateProjectPolicy,
+  normalizedOwnershipSelector,
+  normalizedPolicyCategory,
+  normalizedRoles,
+} from "./questions/policy.js";
+import {
+  ownershipRouteSource,
+  ownershipRuleMatches,
+  ownershipTargetCount,
+  resolveQuestionRouting,
+} from "./questions/routing.js";
+import type { AuditMetadata, NotificationDraft, WorkflowEffects } from "./shared/workflow-effects.js";
 import { projectReplay } from "./shared/project-replay.js";
 import { scopesEqual } from "./shared/matching.js";
 
@@ -305,70 +325,14 @@ export interface ContinuationDescriptor {
   readonly continueInstruction: string;
 }
 
-export interface DecisionLifecycleImpact {
-  readonly artifactIds: readonly string[];
-  readonly artifactVersionIds: readonly string[];
-  readonly assumptionIds: readonly string[];
-  readonly questionIds: readonly string[];
-  readonly contextSnapshotIds: readonly string[];
-  readonly runIds: readonly string[];
-  readonly workItems: readonly string[];
-  readonly branches: readonly string[];
-  readonly repositories: readonly string[];
-  readonly links: readonly DecisionImpactLink[];
-  readonly nodes: readonly DecisionImpactNode[];
-  readonly edges: readonly DecisionImpactEdge[];
-  readonly maxDepthReached: number;
-  readonly truncated: boolean;
-}
-
-export type DecisionImpactNodeType =
-  | "decision"
-  | "question"
-  | "artifact"
-  | "artifact_version"
-  | "assumption"
-  | "context_snapshot"
-  | "run";
-
-export interface DecisionImpactNode {
-  readonly id: string;
-  readonly type: DecisionImpactNodeType;
-  readonly label: string;
-  readonly depth: number;
-  readonly path: readonly string[];
-  readonly scope?: Scope;
-  readonly status?: string;
-}
-
-export interface DecisionImpactEdge {
-  readonly fromId: string;
-  readonly toId: string;
-  readonly relation:
-    | "source_question"
-    | "cited_by_artifact"
-    | "contains_citing_version"
-    | "confirmed_assumption"
-    | "consumed_in_context"
-    | "context_used_by_run"
-    | "created_in_run"
-    | "continued_by_run"
-    | "produced_question"
-    | "produced_assumption"
-    | "produced_artifact_version";
-}
-
-export interface DecisionImpactLink {
-  readonly sourceId: string;
-  readonly type: QuestionLink["type"] | "run_external" | "run_result";
-  readonly url: string;
-  readonly depth: number;
-}
-
-export interface DecisionLifecycleChange {
-  readonly decision: Decision;
-  readonly impact: DecisionLifecycleImpact;
-}
+export type {
+  DecisionLifecycleChange,
+  DecisionLifecycleImpact,
+  DecisionImpactNodeType,
+  DecisionImpactNode,
+  DecisionImpactEdge,
+  DecisionImpactLink,
+} from "./decisions/lifecycle.js";
 
 export interface AssumptionExpiryCycleResult {
   readonly expiredCount: number;
@@ -888,62 +852,6 @@ const providerFeedbackError = (type: NotificationDeliveryFeedback["type"]): stri
     case "provider_failure":
       return "Provider reported a delivery failure.";
   }
-};
-
-const policyRule = (
-  key: string,
-  category: string,
-  requiredOwnerRoles: readonly string[],
-  requiredReviewerRoles: readonly string[],
-): ProjectPolicyRule => ({
-  key,
-  name: `Bridge protected default: ${category}`,
-  priority: 1,
-  category,
-  scope: {},
-  action: "protected_approval",
-  minimumRisk: "protected",
-  requiredOwnerRoles,
-  requiredReviewerRoles,
-});
-
-const DEFAULT_PROTECTED_POLICY_RULES: readonly ProjectPolicyRule[] = [
-  policyRule("bridge-authentication", "authentication", ["component-owner"], ["security-reviewer"]),
-  policyRule("bridge-authorization", "authorization", ["component-owner"], ["security-reviewer"]),
-  policyRule("bridge-access-control", "access-control", ["component-owner"], ["security-reviewer"]),
-  policyRule("bridge-secret-handling", "secrets", [], ["security-reviewer"]),
-  policyRule("bridge-credential-handling", "credentials", [], ["security-reviewer"]),
-  policyRule("bridge-key-handling", "keys", [], ["security-reviewer"]),
-  policyRule("bridge-security", "security", [], ["security-reviewer"]),
-  policyRule("bridge-pii", "pii", ["data-privacy-owner"], ["security-reviewer"]),
-  policyRule("bridge-privacy", "privacy", ["data-privacy-owner"], ["security-reviewer"]),
-  policyRule("bridge-regulated-data", "regulated-data", ["data-privacy-owner"], ["security-reviewer"]),
-  policyRule("bridge-production-deletion", "production-deletion", ["component-owner"], ["operations-sre-reviewer"]),
-  policyRule("bridge-destructive-migration", "destructive-migration", ["component-owner"], ["operations-sre-reviewer"]),
-  policyRule(
-    "bridge-irreversible-schema",
-    "irreversible-schema-migration",
-    ["component-owner"],
-    ["database-architecture-reviewer"],
-  ),
-  policyRule("bridge-breaking-api", "breaking-api", ["product-owner"], ["architecture-owner"]),
-  policyRule("bridge-security-exception", "security-exception", ["security-owner"], []),
-  policyRule("bridge-legal", "legal", ["legal-compliance-owner"], []),
-  policyRule("bridge-regulatory", "regulatory", ["legal-compliance-owner"], []),
-  policyRule(
-    "bridge-recurring-spend",
-    "recurring-infrastructure-spend",
-    ["project-owner"],
-    ["finance-operations-approver"],
-  ),
-];
-
-const RISK_RANK: Readonly<Record<Risk, number>> = { low: 0, medium: 1, high: 2, protected: 3 };
-const ACTION_RANK: Readonly<Record<PolicyAction, number>> = {
-  assume_and_log: 0,
-  ask_async: 1,
-  block: 2,
-  protected_approval: 3,
 };
 
 function splitMarkdownLines(body: string): readonly string[] {
@@ -2239,7 +2147,7 @@ export class BridgeService {
         organizationId: principal.organizationId,
         principalId: identityId,
         status: "active",
-        roles: this.normalizedRoles(input.roles),
+        roles: normalizedRoles(input.roles),
         allProjects: input.allProjects,
         provisioning: "manual",
         createdAt: timestamp,
@@ -2420,7 +2328,7 @@ export class BridgeService {
         input.projectMemberships,
         repository,
       );
-      const roles = this.normalizedRoles(input.roles);
+      const roles = normalizedRoles(input.roles);
       const timestamp = this.now().toISOString();
       let identity = await repository.getPrincipalIdentityByOidc(this.identityIssuer, input.oidcSubject);
       if (!identity) {
@@ -2521,7 +2429,7 @@ export class BridgeService {
           currentVersion: current.version,
         });
       }
-      const roles = this.normalizedRoles(input.roles);
+      const roles = normalizedRoles(input.roles);
       const remainsAdministrator = input.status === "active" && roles.includes("organization-admin");
       if (
         current.status === "active" &&
@@ -3585,7 +3493,7 @@ export class BridgeService {
       return existing;
     }
 
-    const policy = await this.evaluateProjectPolicy(repository, projectId, {
+    const policy = await evaluateProjectPolicy(repository, projectId, {
       operation: "assumption",
       category: input.category,
       scope: input.scope,
@@ -3985,7 +3893,7 @@ export class BridgeService {
     });
   }
 
-  private questionEffects(): QuestionWorkflowEffects {
+  private workflowEffects(): WorkflowEffects {
     return {
       now: this.now,
       id: this.id,
@@ -4003,10 +3911,10 @@ export class BridgeService {
     return this.tenantTransaction(principal, (repository) =>
       createQuestionInTransaction(
         {
-          ...this.questionEffects(),
+          ...this.workflowEffects(),
           requireProject: this.requireProject.bind(this),
-          evaluateProjectPolicy: this.evaluateProjectPolicy.bind(this),
-          resolveQuestionRouting: this.resolveQuestionRouting.bind(this),
+          evaluateProjectPolicy,
+          resolveQuestionRouting,
           requireLinkableRun: this.requireLinkableRun.bind(this),
           recordIdempotency: this.recordIdempotency.bind(this),
         },
@@ -4454,25 +4362,22 @@ export class BridgeService {
           );
         }
       }
-      const normalizedOwnerRoles = this.normalizedRoles(input.ownerRoles);
-      const normalizedReviewerRoles = this.normalizedRoles(input.reviewerRoles);
+      const normalizedOwnerRoles = normalizedRoles(input.ownerRoles);
+      const normalizedReviewerRoles = normalizedRoles(input.reviewerRoles);
       if (
         normalizedOwnerRoles.length !== input.ownerRoles.length ||
         normalizedReviewerRoles.length !== input.reviewerRoles.length
       ) {
         throw new BridgeError("VALIDATION_FAILED", "Assignment roles must be unique after normalization.", 400);
       }
-      const ownerRoles = this.normalizedRoles([...normalizedOwnerRoles, ...(question.requiredOwnerRoles ?? [])]);
-      const reviewerRoles = this.normalizedRoles([
-        ...normalizedReviewerRoles,
-        ...(question.requiredReviewerRoles ?? []),
-      ]);
+      const ownerRoles = normalizedRoles([...normalizedOwnerRoles, ...(question.requiredOwnerRoles ?? [])]);
+      const reviewerRoles = normalizedRoles([...normalizedReviewerRoles, ...(question.requiredReviewerRoles ?? [])]);
       const ownersChanged =
         JSON.stringify([...input.ownerIds].sort()) !== JSON.stringify([...question.ownerIds].sort()) ||
-        JSON.stringify(ownerRoles) !== JSON.stringify(this.normalizedRoles(question.ownerRoles));
+        JSON.stringify(ownerRoles) !== JSON.stringify(normalizedRoles(question.ownerRoles));
       const reviewersChanged =
         JSON.stringify([...input.reviewerIds].sort()) !== JSON.stringify([...question.reviewerIds].sort()) ||
-        JSON.stringify(reviewerRoles) !== JSON.stringify(this.normalizedRoles(question.reviewerRoles));
+        JSON.stringify(reviewerRoles) !== JSON.stringify(normalizedRoles(question.reviewerRoles));
       if (!ownersChanged && !reviewersChanged) {
         throw new BridgeError("CONFLICT", "The reassignment does not change the current owner or reviewer route.", 409);
       }
@@ -4563,115 +4468,14 @@ export class BridgeService {
     });
   }
 
-  async reviewQuestion(principal: Principal, questionId: string, input: QuestionReviewInput): Promise<QuestionReview> {
-    return this.tenantTransaction(principal, (repository) =>
-      this.reviewQuestionInTransaction(repository, principal, questionId, input),
-    );
+  private collaborationDependencies(): CollaborationDependencies {
+    return { ...this.workflowEffects(), requireQuestion: this.requireQuestion.bind(this) };
   }
 
-  private async reviewQuestionInTransaction(
-    repository: BridgeRepository,
-    principal: Principal,
-    questionId: string,
-    input: QuestionReviewInput,
-  ): Promise<QuestionReview> {
-    assertHuman(principal, "Reviewing a question");
-    const question = await this.requireQuestion(principal, questionId, repository);
-    if (question.risk !== "protected") {
-      throw new BridgeError("POLICY_BLOCKED", "Separate policy review is required only for protected questions.", 422);
-    }
-    const requiredReviewerRoles =
-      question.requiredReviewerRoles.length > 0
-        ? question.requiredReviewerRoles
-        : !question.policyRuleKey || question.policyRuleKey === "bridge-legacy-protected"
-          ? ["security-reviewer"]
-          : [];
-    if (requiredReviewerRoles.length === 0) {
-      throw new BridgeError(
-        "POLICY_BLOCKED",
-        "This protected policy requires owner authority but no separate reviewer role.",
-        422,
-      );
-    }
-    const principalReviewerRoles = requiredReviewerRoles.filter((role) =>
-      principalHasRole(principal, role, question.projectId),
+  async reviewQuestion(principal: Principal, questionId: string, input: QuestionReviewInput): Promise<QuestionReview> {
+    return this.tenantTransaction(principal, (repository) =>
+      reviewQuestionInTransaction(this.collaborationDependencies(), repository, principal, questionId, input),
     );
-    if (principalReviewerRoles.length === 0) {
-      throw new BridgeError(
-        "FORBIDDEN",
-        "Only a human with a policy-required reviewer role can review this protected question.",
-        403,
-        { requiredReviewerRoles },
-      );
-    }
-    const reviewerRole = principalReviewerRoles.find(
-      (role) =>
-        !question.reviews.some(
-          (review) =>
-            review.reviewerId === principal.id && normalizeRoleName(review.reviewerRole) === normalizeRoleName(role),
-        ),
-    );
-    if (!reviewerRole) {
-      throw new BridgeError(
-        "CONFLICT",
-        "This reviewer has already reviewed the question for every matching required role.",
-        409,
-        { requiredReviewerRoles },
-      );
-    }
-    this.assertSecretSafe("question", input);
-    if (question.version !== input.expectedVersion) {
-      throw new BridgeError("CONFLICT", "The question changed after it was read.", 409, {
-        expectedVersion: input.expectedVersion,
-        currentVersion: question.version,
-      });
-    }
-    if (!["open", "in_discussion"].includes(question.status)) {
-      throw new BridgeError("CONFLICT", "Only an unresolved question can receive a security review.", 409);
-    }
-    const timestamp = this.now().toISOString();
-    const review: QuestionReview = {
-      id: `qrv_${this.id()}`,
-      questionId,
-      reviewerId: principal.id,
-      reviewerType: principal.type,
-      reviewerRole: normalizeRoleName(reviewerRole),
-      status: input.status,
-      rationale: input.rationale,
-      createdAt: timestamp,
-    };
-    await repository.saveQuestion({
-      ...question,
-      reviews: [...question.reviews, review],
-      version: question.version + 1,
-    });
-    await this.audit(
-      repository,
-      principal,
-      question.projectId,
-      "question.reviewed",
-      "question",
-      question.id,
-      timestamp,
-      question.policyVersion,
-      undefined,
-      { policyRuleKey: question.policyRuleKey },
-    );
-    await this.notify(repository, principal, question.projectId, [...question.ownerIds, question.createdById], {
-      type: "question_review",
-      title: "Protected policy review recorded",
-      body: `${principal.displayName} marked “${question.title}” ${review.status}.`,
-      targetType: "review",
-      targetId: review.id,
-      recipientRoles: question.ownerRoles,
-      questionContext: {
-        id: question.id,
-        status: question.status,
-        risk: question.risk,
-        ownerIds: question.ownerIds,
-      },
-    });
-    return review;
   }
 
   async addQuestionComment(
@@ -4680,92 +4484,8 @@ export class BridgeService {
     input: QuestionCommentInput,
   ): Promise<QuestionComment> {
     return this.tenantTransaction(principal, (repository) =>
-      this.addQuestionCommentInTransaction(repository, principal, questionId, input),
+      addQuestionCommentInTransaction(this.collaborationDependencies(), repository, principal, questionId, input),
     );
-  }
-
-  private async addQuestionCommentInTransaction(
-    repository: BridgeRepository,
-    principal: Principal,
-    questionId: string,
-    input: QuestionCommentInput,
-  ): Promise<QuestionComment> {
-    assertHuman(principal, "Commenting on a question");
-    const question = await this.requireQuestion(principal, questionId, repository);
-    this.assertSecretSafe("question", input);
-    if (!["open", "in_discussion"].includes(question.status)) {
-      throw new BridgeError("CONFLICT", "Resolved questions do not accept new clarification comments.", 409);
-    }
-    if (question.version !== input.expectedVersion) {
-      throw new BridgeError("CONFLICT", "The question changed after it was read.", 409, {
-        expectedVersion: input.expectedVersion,
-        currentVersion: question.version,
-      });
-    }
-    if (input.parentCommentId && !question.comments.some((comment) => comment.id === input.parentCommentId)) {
-      throw new BridgeError("VALIDATION_FAILED", "parentCommentId does not belong to this question.", 422);
-    }
-    const mentionedPrincipalIds = await this.validateQuestionMentions(
-      repository,
-      question,
-      input.mentionedPrincipalIds,
-    );
-
-    const timestamp = this.now().toISOString();
-    const comment: QuestionComment = {
-      id: `qcm_${this.id()}`,
-      questionId,
-      ...(input.parentCommentId ? { parentCommentId: input.parentCommentId } : {}),
-      authorId: principal.id,
-      authorType: principal.type,
-      body: input.body,
-      ...(mentionedPrincipalIds.length > 0 ? { mentionedPrincipalIds } : {}),
-      createdAt: timestamp,
-    };
-    await repository.saveQuestion({
-      ...question,
-      status: "in_discussion",
-      comments: [...question.comments, comment],
-      version: question.version + 1,
-    });
-    await this.audit(
-      repository,
-      principal,
-      question.projectId,
-      "question.comment_added",
-      "question",
-      question.id,
-      timestamp,
-      question.policyVersion,
-      undefined,
-      { policyRuleKey: question.policyRuleKey },
-    );
-    await this.notify(
-      repository,
-      principal,
-      question.projectId,
-      [
-        ...question.ownerIds,
-        ...mentionedPrincipalIds,
-        ...question.responses.map((response) => response.authorId),
-        ...question.comments.map((existing) => existing.authorId),
-      ],
-      {
-        type: "question_comment",
-        title: "New question clarification",
-        body: `${principal.displayName} added a clarification to “${question.title}”.`,
-        targetType: "comment",
-        targetId: comment.id,
-        recipientRoles: question.ownerRoles,
-        questionContext: {
-          id: question.id,
-          status: "in_discussion",
-          risk: question.risk,
-          ownerIds: question.ownerIds,
-        },
-      },
-    );
-    return comment;
   }
 
   private async requireQuestion(
@@ -4787,108 +4507,10 @@ export class BridgeService {
     return question;
   }
 
-  private async validateQuestionMentions(
-    repository: BridgeRepository,
-    question: Question,
-    mentionedPrincipalIds: readonly string[] | undefined,
-  ): Promise<readonly string[]> {
-    const uniqueIds = [...new Set((mentionedPrincipalIds ?? []).map((id) => id.trim()).filter(Boolean))];
-    if (uniqueIds.length === 0) return [];
-    const projectHumans = new Set(
-      (await repository.listOrganizationPrincipals(question.organizationId))
-        .filter(
-          (candidate) =>
-            candidate.type === "human" &&
-            (candidate.allProjects === true ||
-              candidate.projectIds.includes(question.projectId) ||
-              principalHasRole(candidate, "organization-admin")),
-        )
-        .map((candidate) => candidate.id),
-    );
-    const invalidPrincipalId = uniqueIds.find((principalId) => !projectHumans.has(principalId));
-    if (invalidPrincipalId) {
-      throw new BridgeError(
-        "VALIDATION_FAILED",
-        "Mentions can target only active human members with access to this project.",
-        422,
-        { principalId: invalidPrincipalId },
-      );
-    }
-    return uniqueIds;
-  }
-
   async proposeAnswer(principal: Principal, questionId: string, input: ProposeAnswerInput): Promise<QuestionResponse> {
     return this.tenantTransaction(principal, (repository) =>
-      this.proposeAnswerInTransaction(repository, principal, questionId, input),
+      proposeAnswerInTransaction(this.collaborationDependencies(), repository, principal, questionId, input),
     );
-  }
-
-  private async proposeAnswerInTransaction(
-    repository: BridgeRepository,
-    principal: Principal,
-    questionId: string,
-    input: ProposeAnswerInput,
-  ): Promise<QuestionResponse> {
-    assertHuman(principal, "Proposing an answer");
-    const question = await this.requireQuestion(principal, questionId, repository);
-    this.assertSecretSafe("question", input);
-    if (!["open", "in_discussion"].includes(question.status)) {
-      throw new BridgeError("CONFLICT", "This question no longer accepts responses.", 409);
-    }
-    if (input.optionKey && !question.options.some((option) => option.key === input.optionKey)) {
-      throw new BridgeError("VALIDATION_FAILED", "optionKey does not belong to this question.", 422);
-    }
-    const mentionedPrincipalIds = await this.validateQuestionMentions(
-      repository,
-      question,
-      input.mentionedPrincipalIds,
-    );
-
-    const timestamp = this.now().toISOString();
-    const response: QuestionResponse = {
-      id: `rsp_${this.id()}`,
-      questionId,
-      authorId: principal.id,
-      authorType: principal.type,
-      answer: input.answer,
-      rationale: input.rationale,
-      ...(input.optionKey ? { optionKey: input.optionKey } : {}),
-      ...(mentionedPrincipalIds.length > 0 ? { mentionedPrincipalIds } : {}),
-      createdAt: timestamp,
-    };
-    await repository.saveQuestion({
-      ...question,
-      status: "in_discussion",
-      responses: [...question.responses, response],
-      version: question.version + 1,
-    });
-    await this.audit(
-      repository,
-      principal,
-      question.projectId,
-      "response.proposed",
-      "response",
-      response.id,
-      timestamp,
-      question.policyVersion,
-      undefined,
-      { policyRuleKey: question.policyRuleKey },
-    );
-    await this.notify(repository, principal, question.projectId, [...question.ownerIds, ...mentionedPrincipalIds], {
-      type: "question_response",
-      title: "New proposed answer",
-      body: `${principal.displayName} proposed an answer for “${question.title}”.`,
-      targetType: "response",
-      targetId: response.id,
-      recipientRoles: question.ownerRoles,
-      questionContext: {
-        id: question.id,
-        status: "in_discussion",
-        risk: question.risk,
-        ownerIds: question.ownerIds,
-      },
-    });
-    return response;
   }
 
   async editQuestionResponse(
@@ -4898,117 +4520,15 @@ export class BridgeService {
     input: EditQuestionResponseInput,
   ): Promise<QuestionResponse> {
     return this.tenantTransaction(principal, (repository) =>
-      this.editQuestionResponseInTransaction(repository, principal, questionId, responseId, input),
+      editQuestionResponseInTransaction(
+        this.collaborationDependencies(),
+        repository,
+        principal,
+        questionId,
+        responseId,
+        input,
+      ),
     );
-  }
-
-  private async editQuestionResponseInTransaction(
-    repository: BridgeRepository,
-    principal: Principal,
-    questionId: string,
-    responseId: string,
-    input: EditQuestionResponseInput,
-  ): Promise<QuestionResponse> {
-    assertHuman(principal, "Editing a proposed answer");
-    const question = await this.requireQuestion(principal, questionId, repository);
-    const response = question.responses.find((candidate) => candidate.id === responseId);
-    if (!response) {
-      throw new BridgeError("VALIDATION_FAILED", "responseId does not belong to this question.", 422);
-    }
-    if (!["open", "in_discussion"].includes(question.status)) {
-      throw new BridgeError("CONFLICT", "Resolved questions do not accept response edits.", 409);
-    }
-    if (response.authorType !== "human" || response.authorId !== principal.id) {
-      throw new BridgeError("FORBIDDEN", "Only the original human response author can edit this answer.", 403);
-    }
-    this.assertSecretSafe("question", input);
-    if (question.version !== input.expectedVersion) {
-      throw new BridgeError("CONFLICT", "The question changed after it was read.", 409, {
-        expectedVersion: input.expectedVersion,
-        currentVersion: question.version,
-      });
-    }
-    if (input.optionKey && !question.options.some((option) => option.key === input.optionKey)) {
-      throw new BridgeError("VALIDATION_FAILED", "optionKey does not belong to this question.", 422);
-    }
-    const mentionedPrincipalIds = await this.validateQuestionMentions(
-      repository,
-      question,
-      input.mentionedPrincipalIds ?? response.mentionedPrincipalIds,
-    );
-    const unchanged =
-      response.answer === input.answer &&
-      response.rationale === input.rationale &&
-      response.optionKey === input.optionKey &&
-      JSON.stringify(response.mentionedPrincipalIds ?? []) === JSON.stringify(mentionedPrincipalIds);
-    if (unchanged) {
-      throw new BridgeError("CONFLICT", "The response edit does not change the current answer.", 409);
-    }
-    const timestamp = this.now().toISOString();
-    const revision: QuestionResponseRevision = {
-      id: `rsv_${this.id()}`,
-      answer: response.answer,
-      rationale: response.rationale,
-      ...(response.optionKey ? { optionKey: response.optionKey } : {}),
-      mentionedPrincipalIds: response.mentionedPrincipalIds ?? [],
-      editedById: principal.id,
-      editedByType: principal.type,
-      editedAt: timestamp,
-    };
-    const responseWithoutEditableMetadata = { ...response };
-    delete responseWithoutEditableMetadata.optionKey;
-    delete responseWithoutEditableMetadata.mentionedPrincipalIds;
-    const updatedResponse: QuestionResponse = {
-      ...responseWithoutEditableMetadata,
-      answer: input.answer,
-      rationale: input.rationale,
-      ...(input.optionKey ? { optionKey: input.optionKey } : {}),
-      ...(mentionedPrincipalIds.length > 0 ? { mentionedPrincipalIds } : {}),
-      revisionHistory: [...(response.revisionHistory ?? []), revision],
-    };
-    await repository.saveQuestion({
-      ...question,
-      responses: question.responses.map((candidate) => (candidate.id === responseId ? updatedResponse : candidate)),
-      version: question.version + 1,
-    });
-    await this.audit(
-      repository,
-      principal,
-      question.projectId,
-      "response.edited",
-      "response",
-      response.id,
-      timestamp,
-      question.policyVersion,
-      undefined,
-      { policyRuleKey: question.policyRuleKey },
-    );
-    await this.notify(
-      repository,
-      principal,
-      question.projectId,
-      [
-        ...question.ownerIds,
-        ...mentionedPrincipalIds,
-        ...question.responses.map((candidate) => candidate.authorId),
-        ...question.comments.map((comment) => comment.authorId),
-      ],
-      {
-        type: "question_response",
-        title: "Proposed answer edited",
-        body: `${principal.displayName} edited a proposed answer for “${question.title}”.`,
-        targetType: "response",
-        targetId: response.id,
-        recipientRoles: question.ownerRoles,
-        questionContext: {
-          id: question.id,
-          status: question.status,
-          risk: question.risk,
-          ownerIds: question.ownerIds,
-        },
-      },
-    );
-    return updatedResponse;
   }
 
   async editQuestionComment(
@@ -5018,113 +4538,20 @@ export class BridgeService {
     input: EditQuestionCommentInput,
   ): Promise<QuestionComment> {
     return this.tenantTransaction(principal, (repository) =>
-      this.editQuestionCommentInTransaction(repository, principal, questionId, commentId, input),
+      editQuestionCommentInTransaction(
+        this.collaborationDependencies(),
+        repository,
+        principal,
+        questionId,
+        commentId,
+        input,
+      ),
     );
-  }
-
-  private async editQuestionCommentInTransaction(
-    repository: BridgeRepository,
-    principal: Principal,
-    questionId: string,
-    commentId: string,
-    input: EditQuestionCommentInput,
-  ): Promise<QuestionComment> {
-    assertHuman(principal, "Editing a question comment");
-    const question = await this.requireQuestion(principal, questionId, repository);
-    const comment = question.comments.find((candidate) => candidate.id === commentId);
-    if (!comment) {
-      throw new BridgeError("VALIDATION_FAILED", "commentId does not belong to this question.", 422);
-    }
-    if (!["open", "in_discussion"].includes(question.status)) {
-      throw new BridgeError("CONFLICT", "Resolved questions do not accept comment edits.", 409);
-    }
-    if (comment.authorType !== "human" || comment.authorId !== principal.id) {
-      throw new BridgeError("FORBIDDEN", "Only the original human comment author can edit this comment.", 403);
-    }
-    this.assertSecretSafe("question", input);
-    if (question.version !== input.expectedVersion) {
-      throw new BridgeError("CONFLICT", "The question changed after it was read.", 409, {
-        expectedVersion: input.expectedVersion,
-        currentVersion: question.version,
-      });
-    }
-    const mentionedPrincipalIds = await this.validateQuestionMentions(
-      repository,
-      question,
-      input.mentionedPrincipalIds ?? comment.mentionedPrincipalIds,
-    );
-    const unchanged =
-      comment.body === input.body &&
-      JSON.stringify(comment.mentionedPrincipalIds ?? []) === JSON.stringify(mentionedPrincipalIds);
-    if (unchanged) {
-      throw new BridgeError("CONFLICT", "The comment edit does not change the current comment.", 409);
-    }
-    const timestamp = this.now().toISOString();
-    const revision: QuestionCommentRevision = {
-      id: `csv_${this.id()}`,
-      body: comment.body,
-      mentionedPrincipalIds: comment.mentionedPrincipalIds ?? [],
-      editedById: principal.id,
-      editedByType: principal.type,
-      editedAt: timestamp,
-    };
-    const commentWithoutEditableMetadata = { ...comment };
-    delete commentWithoutEditableMetadata.mentionedPrincipalIds;
-    const updatedComment: QuestionComment = {
-      ...commentWithoutEditableMetadata,
-      body: input.body,
-      ...(mentionedPrincipalIds.length > 0 ? { mentionedPrincipalIds } : {}),
-      revisionHistory: [...(comment.revisionHistory ?? []), revision],
-    };
-    await repository.saveQuestion({
-      ...question,
-      comments: question.comments.map((candidate) => (candidate.id === commentId ? updatedComment : candidate)),
-      version: question.version + 1,
-    });
-    await this.audit(
-      repository,
-      principal,
-      question.projectId,
-      "question.comment_edited",
-      "question",
-      question.id,
-      timestamp,
-      question.policyVersion,
-      undefined,
-      { policyRuleKey: question.policyRuleKey },
-    );
-    await this.notify(
-      repository,
-      principal,
-      question.projectId,
-      [
-        ...question.ownerIds,
-        ...mentionedPrincipalIds,
-        ...question.responses.map((response) => response.authorId),
-        ...question.comments.map((candidate) => candidate.authorId),
-      ],
-      {
-        type: "question_comment",
-        title: "Question clarification edited",
-        body: `${principal.displayName} edited a clarification on “${question.title}”.`,
-        targetType: "comment",
-        targetId: comment.id,
-        recipientRoles: question.ownerRoles,
-        questionContext: {
-          id: question.id,
-          status: question.status,
-          risk: question.risk,
-          ownerIds: question.ownerIds,
-        },
-      },
-    );
-    return updatedComment;
   }
 
   private acceptanceDependencies(): AcceptanceDependencies {
     return {
-      ...this.questionEffects(),
-      requireQuestion: this.requireQuestion.bind(this),
+      ...this.collaborationDependencies(),
       assertProjectOperator: this.assertProjectOperator.bind(this),
       queueAutomaticRunContinuations: this.queueAutomaticRunContinuations.bind(this),
     };
@@ -5178,7 +4605,17 @@ export class BridgeService {
     input: ChangeDecisionLifecycleInput,
   ): Promise<DecisionLifecycleChange> {
     return this.tenantTransaction(principal, (repository) =>
-      this.changeDecisionLifecycleInTransaction(repository, principal, decisionId, input),
+      changeDecisionLifecycleInTransaction(
+        {
+          ...this.workflowEffects(),
+          requireDecision: this.requireDecision.bind(this),
+          requireProject: this.requireProject.bind(this),
+        },
+        repository,
+        principal,
+        decisionId,
+        input,
+      ),
     );
   }
 
@@ -5189,141 +4626,8 @@ export class BridgeService {
   ): Promise<DecisionLifecycleImpact> {
     return this.tenantTransaction(principal, async (repository) => {
       const decision = await this.requireDecision(principal, decisionId, repository);
-      return this.calculateDecisionImpact(repository, decision, query);
+      return calculateDecisionImpact(repository, decision, query);
     });
-  }
-
-  private async changeDecisionLifecycleInTransaction(
-    repository: BridgeRepository,
-    principal: Principal,
-    decisionId: string,
-    input: ChangeDecisionLifecycleInput,
-  ): Promise<DecisionLifecycleChange> {
-    const decision = await this.requireDecision(principal, decisionId, repository);
-    assertHuman(principal, "Changing a decision lifecycle");
-    const project = await this.requireProject(principal, decision.projectId, repository);
-    const mayManage =
-      decision.ownerId === principal.id ||
-      project.decisionOwnerIds.includes(principal.id) ||
-      principalHasRole(principal, "project-admin", decision.projectId);
-    if (!mayManage) {
-      throw new BridgeError(
-        "FORBIDDEN",
-        "Only the decision owner, a configured project decision owner, or a project administrator can retire this decision.",
-        403,
-      );
-    }
-    this.assertSecretSafe("decision", input);
-    if (decision.status !== "active") {
-      throw new BridgeError("CONFLICT", "Only an active decision can change lifecycle state.", 409);
-    }
-    if (decision.version !== input.expectedVersion) {
-      throw new BridgeError("CONFLICT", "The decision changed before this lifecycle action was applied.", 409, {
-        currentVersion: decision.version,
-      });
-    }
-
-    if (input.replacementDecisionId) {
-      if (input.replacementDecisionId === decision.id) {
-        throw new BridgeError("VALIDATION_FAILED", "A decision cannot replace itself.", 422);
-      }
-      const replacement = await this.requireDecision(principal, input.replacementDecisionId, repository);
-      if (
-        replacement.projectId !== decision.projectId ||
-        replacement.status !== "active" ||
-        replacement.category !== decision.category ||
-        !scopesEqual(replacement.scope, decision.scope)
-      ) {
-        throw new BridgeError(
-          "VALIDATION_FAILED",
-          "A replacement decision must be active and have the same project, category, and exact scope.",
-          422,
-        );
-      }
-    }
-
-    const timestamp = this.now().toISOString();
-    const changed: Decision = {
-      ...decision,
-      status: input.status,
-      lifecycleRationale: input.rationale,
-      lifecycleChangedById: principal.id,
-      lifecycleChangedAt: timestamp,
-      ...(input.replacementDecisionId ? { replacementDecisionId: input.replacementDecisionId } : {}),
-      version: decision.version + 1,
-    };
-    await repository.saveDecision(changed);
-
-    const sourceQuestion = decision.questionId ? await repository.getQuestion(decision.questionId) : undefined;
-    const impact = await this.calculateDecisionImpact(repository, decision, {
-      maxDepth: 5,
-      maxNodes: 200,
-    });
-
-    await this.audit(
-      repository,
-      principal,
-      decision.projectId,
-      `decision.${input.status}`,
-      "decision",
-      decision.id,
-      timestamp,
-      sourceQuestion?.policyVersion,
-      undefined,
-      sourceQuestion ? { policyRuleKey: sourceQuestion.policyRuleKey } : {},
-    );
-    await repository.saveOutboxEvent({
-      id: `evt_${this.id()}`,
-      correlationId: currentCorrelationId() ?? createCorrelationId(),
-      organizationId: decision.organizationId,
-      projectId: decision.projectId,
-      type: "decision.lifecycle_changed",
-      payload: {
-        decisionId: decision.id,
-        status: input.status,
-        changedById: principal.id,
-        ...(input.replacementDecisionId ? { replacementDecisionId: input.replacementDecisionId } : {}),
-      },
-      status: "pending",
-      attempts: 0,
-      availableAt: timestamp,
-      createdAt: timestamp,
-    });
-    await this.notify(
-      repository,
-      principal,
-      decision.projectId,
-      [
-        ...project.decisionOwnerIds,
-        ...(sourceQuestion
-          ? [
-              sourceQuestion.createdById,
-              ...sourceQuestion.ownerIds,
-              ...sourceQuestion.responses.map((response) => response.authorId),
-              ...sourceQuestion.comments.map((comment) => comment.authorId),
-            ]
-          : []),
-      ],
-      {
-        type: "decision_lifecycle",
-        title: `Decision ${input.status}`,
-        body: `The decision “${decision.answer}” was ${input.status}.`,
-        targetType: "decision",
-        targetId: decision.id,
-        ...(sourceQuestion ? { recipientRoles: sourceQuestion.ownerRoles } : {}),
-        ...(sourceQuestion
-          ? {
-              questionContext: {
-                id: sourceQuestion.id,
-                status: sourceQuestion.status,
-                risk: sourceQuestion.risk,
-                ownerIds: sourceQuestion.ownerIds,
-              },
-            }
-          : {}),
-      },
-    );
-    return { decision: changed, impact };
   }
 
   async publishArtifact(
@@ -5527,7 +4831,7 @@ export class BridgeService {
     });
     const activeHumans = new Map(directory.map((candidate) => [candidate.id, candidate]));
     const explicitIds = [...new Set(input.intendedReviewerIds)].sort((left, right) => left.localeCompare(right));
-    const explicitRoles = this.normalizedRoles(input.intendedReviewerRoles ?? []);
+    const explicitRoles = normalizedRoles(input.intendedReviewerRoles ?? []);
     const explicitTeamKeys = [
       ...new Set((input.intendedReviewerTeamKeys ?? []).map(normalizeRoleName).filter(Boolean)),
     ].sort((left, right) => left.localeCompare(right));
@@ -5610,16 +4914,14 @@ export class BridgeService {
     }
 
     const matchingRules = ownership.rules
-      .filter((rule) => !rule.category && this.ownershipRuleMatches(rule, "", input.scope))
+      .filter((rule) => !rule.category && ownershipRuleMatches(rule, "", input.scope))
       .sort((left, right) => left.priority - right.priority || left.key.localeCompare(right.key));
     const reviewerRule =
       matchingRules.find(
-        (rule) =>
-          this.ownershipRouteSource(rule) === "scoped_ownership" && this.ownershipTargetCount(rule.reviewers) > 0,
+        (rule) => ownershipRouteSource(rule) === "scoped_ownership" && ownershipTargetCount(rule.reviewers) > 0,
       ) ??
       matchingRules.find(
-        (rule) =>
-          this.ownershipRouteSource(rule) === "project_default" && this.ownershipTargetCount(rule.reviewers) > 0,
+        (rule) => ownershipRouteSource(rule) === "project_default" && ownershipTargetCount(rule.reviewers) > 0,
       );
     if (reviewerRule) {
       const resolved = resolveTargets(
@@ -5630,7 +4932,7 @@ export class BridgeService {
       if (resolved.length > 0) {
         return resolution(
           resolved,
-          this.ownershipRouteSource(reviewerRule) === "scoped_ownership" ? "scoped_ownership" : "project_default",
+          ownershipRouteSource(reviewerRule) === "scoped_ownership" ? "scoped_ownership" : "project_default",
           reviewerRule.key,
         );
       }
@@ -6237,359 +5539,6 @@ export class BridgeService {
     return expired;
   }
 
-  private async calculateDecisionImpact(
-    repository: BridgeRepository,
-    decision: Decision,
-    query: DecisionImpactQuery,
-  ): Promise<DecisionLifecycleImpact> {
-    const [artifacts, assumptions, contextSnapshots, runs, questions] = await Promise.all([
-      repository.listArtifacts(decision.projectId),
-      repository.listAssumptions(decision.projectId),
-      repository.listContextSnapshots(decision.projectId),
-      repository.listRuns(decision.projectId),
-      repository.listQuestions(decision.projectId),
-    ]);
-    const nodes = new Map<string, DecisionImpactNode>();
-    const queue: DecisionImpactNode[] = [];
-    const edges: DecisionImpactEdge[] = [];
-    const edgeKeys = new Set<string>();
-    const links = new Map<string, DecisionImpactLink>();
-    let truncated = false;
-
-    const root: DecisionImpactNode = {
-      id: decision.id,
-      type: "decision",
-      label: decision.answer,
-      depth: 0,
-      path: [decision.id],
-      scope: { ...decision.scope },
-      status: decision.status,
-    };
-    nodes.set(root.id, root);
-    queue.push(root);
-
-    const connect = (
-      from: DecisionImpactNode,
-      target: Omit<DecisionImpactNode, "depth" | "path">,
-      relation: DecisionImpactEdge["relation"],
-    ): void => {
-      const depth = from.depth + 1;
-      const existing = nodes.get(target.id);
-      if (!existing) {
-        if (depth > query.maxDepth || nodes.size >= query.maxNodes) {
-          truncated = true;
-          return;
-        }
-        const node: DecisionImpactNode = {
-          ...target,
-          depth,
-          path: [...from.path, target.id],
-        };
-        nodes.set(node.id, node);
-        queue.push(node);
-      }
-      const edgeKey = `${from.id}\u0000${target.id}\u0000${relation}`;
-      if (!edgeKeys.has(edgeKey) && nodes.has(target.id)) {
-        edgeKeys.add(edgeKey);
-        edges.push({ fromId: from.id, toId: target.id, relation });
-      }
-    };
-    const recordLink = (source: DecisionImpactNode, type: DecisionImpactLink["type"], url: string): void => {
-      const depth = source.depth + 1;
-      if (depth > query.maxDepth) {
-        truncated = true;
-        return;
-      }
-      const key = `${source.id}\u0000${type}\u0000${url}`;
-      if (!links.has(key)) links.set(key, { sourceId: source.id, type, url, depth });
-    };
-    const addSnapshotConsumers = (source: DecisionImpactNode, itemId: string): void => {
-      for (const snapshot of contextSnapshots.filter((candidate) => candidate.itemIds.includes(itemId))) {
-        connect(
-          source,
-          {
-            id: snapshot.id,
-            type: "context_snapshot",
-            label: "Context snapshot",
-          },
-          "consumed_in_context",
-        );
-      }
-    };
-    const hasDownstream = (node: DecisionImpactNode): boolean => {
-      if (node.type === "decision") {
-        return (
-          Boolean(decision.questionId) ||
-          artifacts.some((artifact) =>
-            artifact.versions.some((version) => version.citedDecisionIds.includes(decision.id)),
-          ) ||
-          assumptions.some((assumption) => assumption.confirmedDecisionId === decision.id) ||
-          contextSnapshots.some((snapshot) => snapshot.itemIds.includes(decision.id))
-        );
-      }
-      if (node.type === "question") {
-        const question = questions.find((candidate) => candidate.id === node.id);
-        return Boolean(question?.runId || question?.relatedLinks?.length);
-      }
-      if (node.type === "artifact") {
-        return artifacts.some(
-          (artifact) =>
-            artifact.id === node.id &&
-            artifact.versions.some((version) => version.citedDecisionIds.includes(decision.id)),
-        );
-      }
-      if (node.type === "artifact_version") {
-        return (
-          artifacts.some((artifact) =>
-            artifact.versions.some((version) => version.id === node.id && Boolean(version.runId)),
-          ) || contextSnapshots.some((snapshot) => snapshot.itemIds.includes(node.id))
-        );
-      }
-      if (node.type === "assumption") {
-        const assumption = assumptions.find((candidate) => candidate.id === node.id);
-        return Boolean(assumption?.runId) || contextSnapshots.some((snapshot) => snapshot.itemIds.includes(node.id));
-      }
-      if (node.type === "context_snapshot") {
-        return contextSnapshots.some((snapshot) => snapshot.id === node.id && Boolean(snapshot.runId));
-      }
-      const run = runs.find((candidate) => candidate.id === node.id);
-      return Boolean(
-        run &&
-          (runs.some((candidate) => candidate.continuesRunId === run.id) ||
-            questions.some((question) => question.runId === run.id) ||
-            assumptions.some((assumption) => assumption.runId === run.id) ||
-            artifacts.some((artifact) => artifact.versions.some((version) => version.runId === run.id)) ||
-            run.externalLinks.length > 0 ||
-            run.resultLinks.length > 0),
-      );
-    };
-
-    while (queue.length > 0) {
-      const node = queue.shift()!;
-      if (node.depth >= query.maxDepth) {
-        if (hasDownstream(node)) truncated = true;
-        continue;
-      }
-      if (node.type === "decision") {
-        const sourceQuestion = decision.questionId
-          ? questions.find((question) => question.id === decision.questionId)
-          : undefined;
-        if (sourceQuestion) {
-          connect(
-            node,
-            {
-              id: sourceQuestion.id,
-              type: "question",
-              label: sourceQuestion.title,
-              scope: { ...sourceQuestion.scope },
-              status: sourceQuestion.status,
-            },
-            "source_question",
-          );
-        }
-        for (const artifact of artifacts.filter((candidate) =>
-          candidate.versions.some((version) => version.citedDecisionIds.includes(decision.id)),
-        )) {
-          const currentStatus = artifact.versions.find((version) => version.id === artifact.currentVersionId)?.status;
-          connect(
-            node,
-            {
-              id: artifact.id,
-              type: "artifact",
-              label: artifact.title,
-              scope: { ...artifact.scope },
-              ...(currentStatus ? { status: currentStatus } : {}),
-            },
-            "cited_by_artifact",
-          );
-        }
-        for (const assumption of assumptions.filter((candidate) => candidate.confirmedDecisionId === decision.id)) {
-          connect(
-            node,
-            {
-              id: assumption.id,
-              type: "assumption",
-              label: assumption.statement,
-              scope: { ...assumption.scope },
-              status: assumption.status,
-            },
-            "confirmed_assumption",
-          );
-        }
-        addSnapshotConsumers(node, decision.id);
-      } else if (node.type === "question") {
-        const question = questions.find((candidate) => candidate.id === node.id);
-        if (!question) continue;
-        const sourceRun = question.runId ? runs.find((run) => run.id === question.runId) : undefined;
-        if (sourceRun) {
-          connect(
-            node,
-            {
-              id: sourceRun.id,
-              type: "run",
-              label: sourceRun.taskSummary,
-              scope: { ...sourceRun.scope },
-              status: sourceRun.status,
-            },
-            "created_in_run",
-          );
-        }
-        for (const link of question.relatedLinks ?? []) recordLink(node, link.type, link.url);
-      } else if (node.type === "artifact") {
-        const artifact = artifacts.find((candidate) => candidate.id === node.id);
-        if (!artifact) continue;
-        for (const version of artifact.versions.filter((candidate) =>
-          candidate.citedDecisionIds.includes(decision.id),
-        )) {
-          connect(
-            node,
-            {
-              id: version.id,
-              type: "artifact_version",
-              label: version.summary,
-              scope: { ...artifact.scope },
-              status: version.status,
-            },
-            "contains_citing_version",
-          );
-        }
-      } else if (node.type === "artifact_version") {
-        const artifact = artifacts.find((candidate) => candidate.versions.some((version) => version.id === node.id));
-        const version = artifact?.versions.find((candidate) => candidate.id === node.id);
-        const sourceRun = version?.runId ? runs.find((run) => run.id === version.runId) : undefined;
-        if (sourceRun) {
-          connect(
-            node,
-            {
-              id: sourceRun.id,
-              type: "run",
-              label: sourceRun.taskSummary,
-              scope: { ...sourceRun.scope },
-              status: sourceRun.status,
-            },
-            "created_in_run",
-          );
-        }
-        addSnapshotConsumers(node, node.id);
-      } else if (node.type === "assumption") {
-        const assumption = assumptions.find((candidate) => candidate.id === node.id);
-        const sourceRun = assumption?.runId ? runs.find((run) => run.id === assumption.runId) : undefined;
-        if (sourceRun) {
-          connect(
-            node,
-            {
-              id: sourceRun.id,
-              type: "run",
-              label: sourceRun.taskSummary,
-              scope: { ...sourceRun.scope },
-              status: sourceRun.status,
-            },
-            "created_in_run",
-          );
-        }
-        addSnapshotConsumers(node, node.id);
-      } else if (node.type === "context_snapshot") {
-        const snapshot = contextSnapshots.find((candidate) => candidate.id === node.id);
-        const consumerRun = snapshot?.runId ? runs.find((run) => run.id === snapshot.runId) : undefined;
-        if (consumerRun) {
-          connect(
-            node,
-            {
-              id: consumerRun.id,
-              type: "run",
-              label: consumerRun.taskSummary,
-              scope: { ...consumerRun.scope },
-              status: consumerRun.status,
-            },
-            "context_used_by_run",
-          );
-        }
-      } else if (node.type === "run") {
-        const run = runs.find((candidate) => candidate.id === node.id);
-        if (!run) continue;
-        for (const continuation of runs.filter((candidate) => candidate.continuesRunId === run.id)) {
-          connect(
-            node,
-            {
-              id: continuation.id,
-              type: "run",
-              label: continuation.taskSummary,
-              scope: { ...continuation.scope },
-              status: continuation.status,
-            },
-            "continued_by_run",
-          );
-        }
-        for (const question of questions.filter((candidate) => candidate.runId === run.id)) {
-          connect(
-            node,
-            {
-              id: question.id,
-              type: "question",
-              label: question.title,
-              scope: { ...question.scope },
-              status: question.status,
-            },
-            "produced_question",
-          );
-        }
-        for (const assumption of assumptions.filter((candidate) => candidate.runId === run.id)) {
-          connect(
-            node,
-            {
-              id: assumption.id,
-              type: "assumption",
-              label: assumption.statement,
-              scope: { ...assumption.scope },
-              status: assumption.status,
-            },
-            "produced_assumption",
-          );
-        }
-        for (const artifact of artifacts) {
-          for (const version of artifact.versions.filter((candidate) => candidate.runId === run.id)) {
-            connect(
-              node,
-              {
-                id: version.id,
-                type: "artifact_version",
-                label: version.summary,
-                scope: { ...artifact.scope },
-                status: version.status,
-              },
-              "produced_artifact_version",
-            );
-          }
-        }
-        for (const url of run.externalLinks) recordLink(node, "run_external", url);
-        for (const url of run.resultLinks) recordLink(node, "run_result", url);
-      }
-    }
-
-    const impactNodes = [...nodes.values()];
-    const valuesFor = (type: DecisionImpactNodeType): readonly string[] =>
-      impactNodes.filter((node) => node.type === type).map((node) => node.id);
-    const scopedValues = (key: keyof Scope): readonly string[] => [
-      ...new Set(impactNodes.flatMap((node) => (node.scope?.[key] ? [node.scope[key]!] : []))),
-    ];
-    return {
-      artifactIds: valuesFor("artifact"),
-      artifactVersionIds: valuesFor("artifact_version"),
-      assumptionIds: valuesFor("assumption"),
-      questionIds: valuesFor("question"),
-      contextSnapshotIds: valuesFor("context_snapshot"),
-      runIds: valuesFor("run"),
-      workItems: scopedValues("workItem"),
-      branches: scopedValues("branch"),
-      repositories: scopedValues("repository"),
-      links: [...links.values()],
-      nodes: impactNodes,
-      edges,
-      maxDepthReached: Math.max(...impactNodes.map((node) => node.depth)),
-      truncated,
-    };
-  }
-
   private normalizePremise(value: string): string {
     return value
       .toLowerCase()
@@ -6814,7 +5763,7 @@ export class BridgeService {
       ruleKeys.add(key);
       const owners = this.normalizeOwnershipTargets(inputRule.owners, activeHumans, teamKeys);
       const reviewers = this.normalizeOwnershipTargets(inputRule.reviewers, activeHumans, teamKeys);
-      if (this.ownershipTargetCount(owners) + this.ownershipTargetCount(reviewers) === 0) {
+      if (ownershipTargetCount(owners) + ownershipTargetCount(reviewers) === 0) {
         throw new BridgeError(
           "VALIDATION_FAILED",
           "An ownership rule must configure at least one owner or reviewer target.",
@@ -6866,7 +5815,7 @@ export class BridgeService {
         );
       }
     }
-    const roles = this.normalizedRoles(input.roles);
+    const roles = normalizedRoles(input.roles);
     const normalizedTeamKeys = [...new Set(input.teamKeys.map(normalizeRoleName).filter(Boolean))];
     if (normalizedTeamKeys.length !== input.teamKeys.length) {
       throw new BridgeError("VALIDATION_FAILED", "An ownership target team can appear only once.", 400);
@@ -6881,29 +5830,10 @@ export class BridgeService {
     return { principalIds, roles, teamKeys: normalizedTeamKeys };
   }
 
-  private ownershipTargetCount(target: ProjectOwnershipRule["owners"]): number {
-    return target.principalIds.length + target.roles.length + target.teamKeys.length;
-  }
-
-  private normalizedOwnershipSelector(value: string | undefined): string | undefined {
-    return value?.normalize("NFKC").trim().toLocaleLowerCase("en") || undefined;
-  }
-
-  private normalizedPolicyCategory(value: string | undefined): string | undefined {
-    return (
-      value
-        ?.normalize("NFKC")
-        .trim()
-        .toLocaleLowerCase("en")
-        .replace(/[^\p{L}\p{N}]+/gu, "-")
-        .replace(/^-+|-+$/g, "") || undefined
-    );
-  }
-
   private ownershipRulesOverlap(left: ProjectOwnershipRule, right: ProjectOwnershipRule): boolean {
     return (["category", "repository", "component"] as const).every((field) => {
-      const leftValue = this.normalizedOwnershipSelector(left[field]);
-      const rightValue = this.normalizedOwnershipSelector(right[field]);
+      const leftValue = normalizedOwnershipSelector(left[field]);
+      const rightValue = normalizedOwnershipSelector(right[field]);
       return !leftValue || !rightValue || leftValue === rightValue;
     });
   }
@@ -6912,9 +5842,8 @@ export class BridgeService {
     for (const [index, left] of rules.entries()) {
       for (const right of rules.slice(index + 1)) {
         if (left.priority !== right.priority || !this.ownershipRulesOverlap(left, right)) continue;
-        const ownerConflict = this.ownershipTargetCount(left.owners) > 0 && this.ownershipTargetCount(right.owners) > 0;
-        const reviewerConflict =
-          this.ownershipTargetCount(left.reviewers) > 0 && this.ownershipTargetCount(right.reviewers) > 0;
+        const ownerConflict = ownershipTargetCount(left.owners) > 0 && ownershipTargetCount(right.owners) > 0;
+        const reviewerConflict = ownershipTargetCount(left.reviewers) > 0 && ownershipTargetCount(right.reviewers) > 0;
         if (ownerConflict || reviewerConflict) {
           throw new BridgeError(
             "VALIDATION_FAILED",
@@ -6936,8 +5865,8 @@ export class BridgeService {
         throw new BridgeError("VALIDATION_FAILED", "Project policy rule keys must be unique after normalization.", 400);
       }
       keys.add(key);
-      const requiredOwnerRoles = this.normalizedRoles(inputRule.requiredOwnerRoles);
-      const requiredReviewerRoles = this.normalizedRoles(inputRule.requiredReviewerRoles);
+      const requiredOwnerRoles = normalizedRoles(inputRule.requiredOwnerRoles);
+      const requiredReviewerRoles = normalizedRoles(inputRule.requiredReviewerRoles);
       const reviewerQuorum = this.normalizedReviewerQuorum(inputRule.reviewerQuorum, requiredReviewerRoles);
       if (
         requiredOwnerRoles.length !== inputRule.requiredOwnerRoles.length ||
@@ -6979,7 +5908,7 @@ export class BridgeService {
           400,
         );
       }
-      const category = this.normalizedPolicyCategory(inputRule.category);
+      const category = normalizedPolicyCategory(inputRule.category);
       const defaultRule = category
         ? DEFAULT_PROTECTED_POLICY_RULES.find((rule) => rule.category === category)
         : undefined;
@@ -7003,7 +5932,7 @@ export class BridgeService {
         ...(category ? { category } : {}),
         scope: Object.fromEntries(
           Object.entries(inputRule.scope)
-            .map(([field, value]) => [field, this.normalizedOwnershipSelector(value)])
+            .map(([field, value]) => [field, normalizedOwnershipSelector(value)])
             .filter((entry): entry is [string, string] => Boolean(entry[1])),
         ) as Scope,
         action: inputRule.action,
@@ -7028,207 +5957,10 @@ export class BridgeService {
   private policyRulesOverlap(left: ProjectPolicyRule, right: ProjectPolicyRule): boolean {
     if (left.category && right.category && left.category !== right.category) return false;
     return (["repository", "component", "branch", "environment", "workItem"] as const).every((field) => {
-      const leftValue = this.normalizedOwnershipSelector(left.scope[field]);
-      const rightValue = this.normalizedOwnershipSelector(right.scope[field]);
+      const leftValue = normalizedOwnershipSelector(left.scope[field]);
+      const rightValue = normalizedOwnershipSelector(right.scope[field]);
       return !leftValue || !rightValue || leftValue === rightValue;
     });
-  }
-
-  private policyRuleMatches(rule: ProjectPolicyRule, category: string, scope: Scope): boolean {
-    const normalizedCategory = this.normalizedPolicyCategory(category);
-    if (rule.category && rule.category !== normalizedCategory) return false;
-    return (["repository", "component", "branch", "environment", "workItem"] as const).every((field) => {
-      const expected = this.normalizedOwnershipSelector(rule.scope[field]);
-      return !expected || expected === this.normalizedOwnershipSelector(scope[field]);
-    });
-  }
-
-  private higherRisk(left: Risk, right: Risk): Risk {
-    return RISK_RANK[left] >= RISK_RANK[right] ? left : right;
-  }
-
-  private strongerAction(left: PolicyAction, right: PolicyAction): PolicyAction {
-    return ACTION_RANK[left] >= ACTION_RANK[right] ? left : right;
-  }
-
-  private async evaluateProjectPolicy(
-    repository: BridgeRepository,
-    projectId: string,
-    input: PolicyEvaluationInput,
-  ): Promise<PolicyEvaluation> {
-    const configuration = await repository.getProjectPolicyConfiguration(projectId);
-    const configuredRule = configuration?.rules.find((rule) =>
-      this.policyRuleMatches(rule, input.category, input.scope),
-    );
-    const defaultRule = DEFAULT_PROTECTED_POLICY_RULES.find((rule) =>
-      this.policyRuleMatches(rule, input.category, input.scope),
-    );
-    const baseAction: PolicyAction =
-      input.operation === "assumption"
-        ? input.declaredRisk === "low" && input.reversible
-          ? "assume_and_log"
-          : "block"
-        : input.declaredRisk === "protected"
-          ? "protected_approval"
-          : input.blocking || input.declaredRisk === "high"
-            ? "block"
-            : "ask_async";
-    let action = baseAction;
-    let risk = input.declaredRisk;
-    let policyRuleKey =
-      input.operation === "assumption"
-        ? "bridge-assumption-default"
-        : baseAction === "ask_async"
-          ? "bridge-question-async"
-          : baseAction === "block"
-            ? "bridge-question-blocking"
-            : "bridge-agent-protected";
-    let requiredOwnerRoles: readonly string[] = [];
-    let requiredReviewerRoles: readonly string[] = baseAction === "protected_approval" ? ["security-reviewer"] : [];
-    let requiredReviewerQuorum: Readonly<Record<string, number>> = {};
-
-    if (defaultRule) {
-      action = this.strongerAction(action, defaultRule.action);
-      risk = this.higherRisk(risk, defaultRule.minimumRisk);
-      policyRuleKey = defaultRule.key;
-      requiredOwnerRoles = defaultRule.requiredOwnerRoles;
-      requiredReviewerRoles = defaultRule.requiredReviewerRoles;
-      requiredReviewerQuorum = defaultRule.reviewerQuorum ?? {};
-    }
-    if (configuredRule) {
-      const beforeAction = action;
-      const beforeRisk = risk;
-      action = this.strongerAction(action, configuredRule.action);
-      risk = this.higherRisk(risk, configuredRule.minimumRisk);
-      if (
-        ACTION_RANK[configuredRule.action] >= ACTION_RANK[beforeAction] &&
-        RISK_RANK[configuredRule.minimumRisk] >= RISK_RANK[beforeRisk]
-      ) {
-        policyRuleKey = configuredRule.key;
-      }
-      requiredOwnerRoles = this.normalizedRoles([...requiredOwnerRoles, ...configuredRule.requiredOwnerRoles]);
-      requiredReviewerRoles = this.normalizedRoles([...requiredReviewerRoles, ...configuredRule.requiredReviewerRoles]);
-      requiredReviewerQuorum = this.mergeReviewerQuorum(requiredReviewerQuorum, configuredRule.reviewerQuorum ?? {});
-    }
-    if (action === "protected_approval") risk = "protected";
-    return {
-      action,
-      risk,
-      policyVersion: configuration?.version ?? 0,
-      policyRuleKey,
-      requiredOwnerRoles,
-      requiredReviewerRoles,
-      requiredReviewerQuorum,
-    };
-  }
-
-  private ownershipRuleMatches(rule: ProjectOwnershipRule, category: string, scope: Scope): boolean {
-    return (
-      (!rule.category || this.normalizedPolicyCategory(rule.category) === this.normalizedPolicyCategory(category)) &&
-      (!rule.repository ||
-        this.normalizedOwnershipSelector(rule.repository) === this.normalizedOwnershipSelector(scope.repository)) &&
-      (!rule.component ||
-        this.normalizedOwnershipSelector(rule.component) === this.normalizedOwnershipSelector(scope.component))
-    );
-  }
-
-  private ownershipRouteSource(rule: ProjectOwnershipRule): QuestionRouteSource {
-    if (rule.repository || rule.component) return "scoped_ownership";
-    if (rule.category) return "category_role";
-    return "project_default";
-  }
-
-  private expandOwnershipTargets(
-    targets: ProjectOwnershipRule["owners"],
-    configuration: ProjectOwnershipConfiguration,
-  ): { readonly principalIds: readonly string[]; readonly roles: readonly string[] } {
-    const teamMembers = new Map(configuration.teams.map((team) => [team.key, team.memberIds]));
-    return {
-      principalIds: [
-        ...new Set([...targets.principalIds, ...targets.teamKeys.flatMap((teamKey) => teamMembers.get(teamKey) ?? [])]),
-      ],
-      roles: this.normalizedRoles(targets.roles),
-    };
-  }
-
-  private async resolveQuestionRouting(
-    repository: BridgeRepository,
-    project: Project,
-    input: CreateQuestionInput,
-    policy: PolicyEvaluation,
-  ): Promise<RoutingResolution> {
-    const ownership = (await repository.getProjectOwnershipConfiguration(project.id)) ?? {
-      organizationId: project.organizationId,
-      projectId: project.id,
-      roles: [],
-      teams: [],
-      rules: [],
-      version: 0,
-    };
-    const rules = [...ownership.rules]
-      .filter((rule) => this.ownershipRuleMatches(rule, input.category, input.scope))
-      .sort((left, right) => left.priority - right.priority || left.key.localeCompare(right.key));
-    const findRule = (lane: "owners" | "reviewers", source: "scoped_ownership" | "category_role" | "project_default") =>
-      rules.find((rule) => this.ownershipRouteSource(rule) === source && this.ownershipTargetCount(rule[lane]) > 0);
-
-    let ownerIds: readonly string[] = [...new Set(input.intendedOwnerIds)];
-    let ownerRoles: readonly string[] = this.normalizedRoles(input.intendedOwnerRoles);
-    let ownerSource: QuestionRouteSource = "admin_fallback";
-    let ownerRuleKey: string | undefined;
-    if (ownerIds.length > 0 || ownerRoles.length > 0) {
-      ownerSource = "explicit_owner";
-    } else {
-      const ownerRule =
-        findRule("owners", "scoped_ownership") ??
-        findRule("owners", "category_role") ??
-        findRule("owners", "project_default");
-      if (ownerRule) {
-        const expanded = this.expandOwnershipTargets(ownerRule.owners, ownership);
-        ownerIds = expanded.principalIds;
-        ownerRoles = expanded.roles;
-        ownerSource = this.ownershipRouteSource(ownerRule);
-        ownerRuleKey = ownerRule.key;
-      } else if (policy.requiredOwnerRoles.length > 0) {
-        ownerSource = "category_role";
-      } else if (project.decisionOwnerIds.length > 0) {
-        ownerIds = [...project.decisionOwnerIds];
-        ownerSource = "project_default";
-      }
-    }
-    ownerRoles = this.normalizedRoles([...ownerRoles, ...policy.requiredOwnerRoles]);
-
-    const reviewerRule =
-      findRule("reviewers", "scoped_ownership") ??
-      findRule("reviewers", "category_role") ??
-      findRule("reviewers", "project_default");
-    const expandedReviewers = reviewerRule
-      ? this.expandOwnershipTargets(reviewerRule.reviewers, ownership)
-      : { principalIds: [], roles: [] };
-    const reviewerIds = expandedReviewers.principalIds;
-    const reviewerRoles = this.normalizedRoles([...expandedReviewers.roles, ...policy.requiredReviewerRoles]);
-    const reviewerSource: QuestionRouteSource = reviewerRule
-      ? this.ownershipRouteSource(reviewerRule)
-      : policy.requiredReviewerRoles.length > 0
-        ? "policy"
-        : "none";
-    return {
-      ownerIds,
-      ownerRoles,
-      reviewerIds,
-      reviewerRoles,
-      explanation: {
-        ownerSource,
-        reviewerSource,
-        ...(ownerRuleKey ? { ownerRuleKey } : {}),
-        ...(reviewerRule ? { reviewerRuleKey: reviewerRule.key } : {}),
-        ownershipVersion: ownership.version,
-        policyVersion: policy.policyVersion,
-      },
-    };
-  }
-
-  private normalizedRoles(roles: readonly string[]): readonly string[] {
-    return [...new Set(roles.map(normalizeRoleName).filter(Boolean))].sort((left, right) => left.localeCompare(right));
   }
 
   private normalizedReviewerQuorum(
@@ -7256,19 +5988,8 @@ export class BridgeService {
     return normalized;
   }
 
-  private mergeReviewerQuorum(
-    left: Readonly<Record<string, number>>,
-    right: Readonly<Record<string, number>>,
-  ): Readonly<Record<string, number>> {
-    const merged: Record<string, number> = { ...left };
-    for (const [role, count] of Object.entries(right)) {
-      merged[normalizeRoleName(role)] = Math.max(merged[normalizeRoleName(role)] ?? 1, count);
-    }
-    return merged;
-  }
-
   private sameRoles(left: readonly string[], right: readonly string[]): boolean {
-    return JSON.stringify(this.normalizedRoles(left)) === JSON.stringify(this.normalizedRoles(right));
+    return JSON.stringify(normalizedRoles(left)) === JSON.stringify(normalizedRoles(right));
   }
 
   private sameProjectMembershipConfiguration(
@@ -7277,10 +5998,10 @@ export class BridgeService {
   ): boolean {
     const active = existing
       .filter((membership) => membership.status === "active")
-      .map((membership) => ({ projectId: membership.projectId, roles: this.normalizedRoles(membership.roles) }))
+      .map((membership) => ({ projectId: membership.projectId, roles: normalizedRoles(membership.roles) }))
       .sort((left, right) => left.projectId.localeCompare(right.projectId));
     const desired = configured
-      .map((membership) => ({ projectId: membership.projectId, roles: this.normalizedRoles(membership.roles) }))
+      .map((membership) => ({ projectId: membership.projectId, roles: normalizedRoles(membership.roles) }))
       .sort((left, right) => left.projectId.localeCompare(right.projectId));
     return JSON.stringify(active) === JSON.stringify(desired);
   }
@@ -7302,7 +6023,7 @@ export class BridgeService {
       if (!projects.has(membership.projectId)) {
         throw new BridgeError("PROJECT_NOT_FOUND", "A configured project was not found in this organization.", 404);
       }
-      return { projectId: membership.projectId, roles: [...this.normalizedRoles(membership.roles)] };
+      return { projectId: membership.projectId, roles: [...normalizedRoles(membership.roles)] };
     });
   }
 

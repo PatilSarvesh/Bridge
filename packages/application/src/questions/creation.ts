@@ -14,13 +14,13 @@ import type { BridgeRepository } from "../ports/repository.js";
 import { projectReplay } from "../shared/project-replay.js";
 import { findReusableQuestion } from "./matching.js";
 import type { PolicyEvaluation, PolicyEvaluationInput, RoutingResolution } from "./policy-types.js";
-import type { QuestionWorkflowEffects } from "./workflow-effects.js";
+import type { WorkflowEffects } from "../shared/workflow-effects.js";
 
 export type QuestionSubmission = Question & {
   readonly submissionDisposition: QuestionSubmissionDisposition;
 };
 
-interface CreationDependencies extends QuestionWorkflowEffects {
+interface CreationDependencies extends WorkflowEffects {
   requireProject(principal: Principal, projectId: string, repository: BridgeRepository): Promise<Project>;
   evaluateProjectPolicy(
     repository: BridgeRepository,
@@ -216,7 +216,7 @@ export async function createQuestionInTransaction(
 }
 
 async function linkQuestionToRun(
-  deps: Pick<QuestionWorkflowEffects, "audit">,
+  deps: Pick<WorkflowEffects, "audit">,
   repository: BridgeRepository,
   principal: Principal,
   run: AgentRun,

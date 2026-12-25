@@ -28,7 +28,7 @@ export interface NotificationDraft {
   readonly questionContext?: NotificationQuestionContext;
 }
 
-export interface QuestionWorkflowEffects {
+export interface WorkflowEffects {
   now(): Date;
   id(): string;
   assertSecretSafe(contentType: BridgeSecretContentType, value: unknown): void;

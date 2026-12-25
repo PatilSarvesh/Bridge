@@ -46,6 +46,33 @@ test("dependency policy requires workspace imports to be declared directly", () 
   ]);
 });
 
+test("internal application modules cannot reach the facade, adapters or other packages by relative path", () => {
+  const check = (contents) =>
+    dependencyViolationsForSource({
+      packageName: "@bridge/application",
+      filePath: "packages/application/src/questions/nested/review.ts",
+      contents,
+      runtimeDependencies: new Set(),
+      developmentDependencies: new Set(),
+      peerDependencies: new Set(),
+      workspaceNames: new Set(),
+    });
+  for (const target of [
+    "../../index.js",
+    "@bridge/application",
+    "../../adapters/memory.js",
+    "../../../../database/src/index.js",
+  ]) {
+    const errors = check(`export { service } from "${target}";`);
+    assert.equal(errors.length, 1);
+    assert.ok(errors[0].includes(`application module may not import ${target}`));
+  }
+  assert.deepEqual(
+    check('import type { Repository } from "../../ports/repository.js";\nimport "../../shared/matching.js";'),
+    [],
+  );
+});
+
 test("the checked-in workspace satisfies the dependency policy", async () => {
   assert.deepEqual(await findDependencyPolicyViolations(), []);
 });
