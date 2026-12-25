@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { BridgeService, InMemoryBridgeRepository } from "@bridge/application";
 import type { AuthenticationProvider } from "@bridge/auth";
 import { BridgeError, type Principal, type Project } from "@bridge/domain";
@@ -13,6 +14,41 @@ describe("Bridge API vertical slice", () => {
   afterEach(async () => {
     vi.unstubAllEnvs();
     await Promise.all(apps.splice(0).map((app) => app.close()));
+  });
+
+  it("registers every reviewed REST endpoint, including OIDC and each decision action", async () => {
+    const runtime = await createDemoRuntime();
+    const unexpected = () => {
+      throw new Error("Registration must not invoke the identity provider");
+    };
+    const app = await buildApp({
+      service: runtime.service,
+      principals: runtime.principals,
+      authenticator: {
+        mode: "oidc",
+        publicConfiguration: () => ({ mode: "oidc" }),
+        authenticateRequest: unexpected,
+        beginWebLogin: unexpected,
+        completeWebLogin: unexpected,
+        endWebSession: unexpected,
+      },
+    });
+    apps.push(app);
+    await app.ready();
+    const baseline = new URL("../../../config/transport-contract-baseline.json", import.meta.url);
+    const { rest }: { rest: string[] } = JSON.parse(await readFile(baseline, "utf8"));
+    for (const endpoint of rest) {
+      const [method, path] = endpoint.split(" ");
+      if (!path || (method !== "GET" && method !== "POST" && method !== "PATCH")) {
+        throw new Error(`Unexpected REST baseline entry: ${endpoint}`);
+      }
+      const urls = path.endsWith("/:action")
+        ? ["supersede", "expire", "revoke"].map((action) => path.replace(":action", action))
+        : [path];
+      for (const url of urls) {
+        expect(app.hasRoute({ method, url }), `${method} ${url}`).toBe(true);
+      }
+    }
   });
 
   it("fails closed when production starts without OIDC", async () => {

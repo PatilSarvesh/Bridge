@@ -3,7 +3,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { extractMcpTools, extractRestRouteBlocks, extractRestRoutes } from "./repository-gates.mjs";
+import { extractMcpTools, readRestRouteBlocks } from "./repository-gates.mjs";
 
 export const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 export const schemaBaselinePath = path.join(repositoryRoot, "config/contract-schema-baseline.json");
@@ -62,9 +62,8 @@ function responseContract(name, source) {
 }
 
 export async function buildTransportSnapshot() {
-  const apiSource = await readFile(path.join(repositoryRoot, "apps/api/src/app.ts"), "utf8");
+  const restBlocks = await readRestRouteBlocks(repositoryRoot);
   const mcpSource = await readFile(path.join(repositoryRoot, "apps/mcp/src/bridge-server.ts"), "utf8");
-  const restBlocks = extractRestRouteBlocks(apiSource);
   const restContracts = Object.fromEntries(
     restBlocks.map(({ name, source }) => [
       name,
@@ -81,7 +80,7 @@ export async function buildTransportSnapshot() {
     ]),
   );
   return {
-    rest: extractRestRoutes(apiSource),
+    rest: restBlocks.map(({ name }) => name).sort(),
     mcp: extractMcpTools(mcpSource),
     restContracts,
     mcpContracts,
@@ -108,7 +107,6 @@ export async function findContractSchemaViolations() {
   const transportBaseline = await readJson(transportBaselinePath);
   const currentSchema = await buildSchemaSnapshot();
   const currentTransport = await buildTransportSnapshot();
-  const apiSource = await readFile(path.join(repositoryRoot, "apps/api/src/app.ts"), "utf8");
   const mcpSource = await readFile(path.join(repositoryRoot, "apps/mcp/src/bridge-server.ts"), "utf8");
   const violations = [];
 
@@ -121,7 +119,7 @@ export async function findContractSchemaViolations() {
     violations.push("generated request schemas differ from the reviewed baseline");
   }
 
-  const currentRest = extractRestRoutes(apiSource);
+  const currentRest = currentTransport.rest;
   const currentMcp = extractMcpTools(mcpSource);
   if (stableJson(currentRest) !== stableJson([...(transportBaseline.rest ?? [])].sort()))
     violations.push("REST surface differs from reviewed baseline");

@@ -566,6 +566,10 @@ Current prototype behavior adds these conservative rules:
 
 ### 12.1 Conventions
 
+Register each feature directly on the shared Fastify instance in `apps/api/src/app.ts` after the common hooks. Keep route files directly under `apps/api/src/routes/`. Business handlers receive a service and a request-scoped principal resolver; they validate transport input and delegate to the application. Authentication and health also receive their specific provider or metrics dependencies.
+
+The contract checks scan the composition root and each route file separately. The API registration test checks the reviewed endpoints against the running router with OIDC enabled, expanding the lifecycle action pattern into supersede, expire and revoke.
+
 - Base path: `/v1`
 - JSON request and response bodies.
 - Schema validation at the transport boundary.
