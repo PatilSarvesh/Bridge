@@ -1132,7 +1132,7 @@ As the founding team, we need an evidence-based readiness review so that real te
 Acceptance criteria:
 
 1. All PRD MVP acceptance criteria are mapped to passing evidence.
-2. End-to-end agent question/decision/retrieval test passes in staging.
+2. End-to-end agent question/decision/retrieval test passes in staging. Local and CI coverage via `pnpm pilot:onboarding` uses synthetic identities and isolated PostgreSQL; staging evidence remains pending.
 3. Security and tenant-isolation test report is reviewed.
 4. Backup restore and notification failure scenarios are exercised.
 5. Pilot users receive onboarding and explicit auto-resume limitations.

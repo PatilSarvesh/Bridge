@@ -1,0 +1,199 @@
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { promisify } from "node:util";
+
+const execute = promisify(execFile);
+
+export function onboardingTargets(env) {
+  if (env.NODE_ENV === "production" || env.DATABASE_URL || env.BRIDGE_DEV_SEED_DATABASE_URL) {
+    throw new Error("Use an isolated test environment without application database settings.");
+  }
+  function target(name) {
+    const value = env[name];
+    if (!value || !URL.canParse(value)) throw new Error(`Missing or invalid ${name}.`);
+    const url = new URL(value);
+    if (
+      !["postgres:", "postgresql:"].includes(url.protocol) ||
+      url.hostname !== "127.0.0.1" ||
+      url.pathname !== "/bridge_test" ||
+      !url.username ||
+      url.search ||
+      url.hash
+    ) {
+      throw new Error(`${name} must point directly to bridge_test on 127.0.0.1 without connection options.`);
+    }
+    return url;
+  }
+  const bootstrap = target("BRIDGE_TEST_DATABASE_URL");
+  const runtime = target("BRIDGE_TEST_RUNTIME_DATABASE_URL");
+  if (
+    (runtime.port || "5432") !== (bootstrap.port || "5432") ||
+    runtime.username !== "bridge_runtime" ||
+    !/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(bootstrap.username) ||
+    bootstrap.username === runtime.username
+  ) {
+    throw new Error("Use separate bootstrap and bridge_runtime users on the same test cluster.");
+  }
+  return { databaseUrl: runtime.href, devSeedDatabaseUrl: bootstrap.href };
+}
+
+async function startApi(targets, port = 0) {
+  const { createRuntimeForServer } = await import("../apps/api/dist/runtime-bootstrap.js");
+  const { buildApp } = await import("../apps/api/dist/app.js");
+  const { runtime, postgresStore } = await createRuntimeForServer({
+    ...targets,
+    oidcEnabled: false,
+    serviceOptions: {},
+  });
+  assert.ok(postgresStore, "In-memory storage is not allowed");
+  let app;
+  async function close() {
+    try {
+      await app?.close();
+    } finally {
+      await postgresStore.close();
+    }
+  }
+  try {
+    app = await buildApp({ service: runtime.service, principals: runtime.principals });
+    const url = await app.listen({ host: "127.0.0.1", port });
+    const ready = await fetch(url + "/health/ready");
+    assert.equal(ready.status, 200);
+    assert.ok((await ready.json()).checks.some((item) => item.name === "repository" && item.backend === "postgresql"));
+    return { url, close };
+  } catch (error) {
+    await close();
+    throw error;
+  }
+}
+
+async function run() {
+  const targets = onboardingTargets(process.env);
+  const cwd = await mkdtemp(join(tmpdir(), "bridge-onboarding-"));
+  const cli = fileURLToPath(new URL("../apps/cli/dist/index.js", import.meta.url));
+  async function bridge(principal, ...args) {
+    try {
+      const { stdout } = await execute(process.execPath, [cli, ...args], {
+        cwd,
+        timeout: 20000,
+        env: { PATH: process.env.PATH, BRIDGE_PRINCIPAL_ID: principal },
+      });
+      return JSON.parse(stdout);
+    } catch (error) {
+      // Never print child arguments, resume keys or raw CLI output.
+      throw new Error(`bridge ${args[0]} failed (${error.code ?? "invalid response"}).`);
+    }
+  }
+  const agent = (...args) => bridge("agt_codex", ...args);
+  const owner = "usr_architect";
+  let api;
+  try {
+    api = await startApi(targets);
+    const project = await bridge(
+      owner,
+      "init",
+      "--name",
+      `Expense Tracker ${randomUUID()}`,
+      "--client",
+      "codex",
+      "--api-url",
+      api.url,
+    );
+    assert.ok(project.projectId);
+    assert.equal(project.registrationDisposition, "created");
+    assert.match(await readFile(join(cwd, "AGENTS.md"), "utf8"), /Bridge/);
+    const task = "Choose storage for expense tracker entries";
+    const { run, resumeContextKey } = await agent("run", "start", "--task", task);
+    assert.equal(run.projectId, project.projectId);
+    const file = join(cwd, ".bridge/question.example.json");
+    const question = JSON.parse(await readFile(file, "utf8"));
+    await writeFile(
+      file,
+      JSON.stringify({
+        ...question,
+        runId: run.id,
+        idempotencyKey: randomUUID(),
+        intendedOwnerIds: [owner],
+        title: "Where should the expense tracker store entries?",
+        context: "Expense entries can stay in the browser or sync through a hosted account.",
+        whyItMatters: "Hosted storage requires authentication and a backend.",
+        scope: { component: "storage" },
+        options: [
+          { key: "local", label: "Browser storage", tradeoffs: "Limited to one device." },
+          { key: "hosted", label: "Hosted storage", tradeoffs: "Requires account management." },
+        ],
+        recommendationKey: "hosted",
+      }),
+    );
+    const ask = () => agent("ask", "--file", file);
+    const { questionId, blocking, status } = await ask();
+    assert.equal(status, "open");
+    assert.equal(blocking, true);
+    const replay = await ask();
+    assert.equal(replay.questionId, questionId);
+    assert.equal(replay.submissionDisposition, "idempotent_replay");
+    const inbox = await bridge(owner, "inbox");
+    assert.equal(inbox.items.filter((item) => item.id === questionId).length, 1);
+    const handoff = () => agent("run", "continue", run.id, "--resume-key", resumeContextKey);
+    const pending = await handoff();
+    assert.equal(pending.canContinue, false);
+    assert.equal(pending.run.status, "waiting_for_human");
+    assert.deepEqual(pending.remainingQuestionIds, [questionId]);
+    const accept = (principal) =>
+      fetch(`${api.url}/v1/questions/${questionId}/accept`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-bridge-principal-id": principal },
+        body: JSON.stringify({ optionKey: "local", rationale: "The first release is a single-device prototype." }),
+      });
+    assert.equal((await accept("agt_codex")).status, 403);
+    const context = (runId) => agent("context", "--task", task, "--component", "storage", "--run-id", runId);
+    assert.equal((await context(run.id)).items.length, 0);
+    const response = await accept(owner);
+    assert.equal(response.status, 201);
+    const decision = await response.json();
+    assert.equal(decision.answer, "Browser storage");
+    assert.equal(decision.ownerId, owner);
+
+    // Reopen the same configured endpoint with a new service and database pool.
+    const port = Number(new URL(api.url).port);
+    await api.close();
+    api = undefined;
+    api = await startApi(targets, port);
+    assert.equal((await agent("wait", questionId, "--timeout", "2")).decisionId, decision.id);
+    const continuation = await handoff();
+    assert.equal(continuation.canContinue, true);
+    assert.deepEqual(continuation.acceptedDecisionIds, [decision.id]);
+    const next = await agent("run", "start", "--task", task, "--continues", run.id, "--resume-key", resumeContextKey);
+    assert.notEqual(next.run.id, run.id);
+    assert.equal(next.run.continuesRunId, run.id);
+    const approved = (await context(next.run.id)).items.find((item) => item.id === decision.id);
+    assert.equal(approved?.authority, "approved");
+    assert.equal(approved.title, decision.answer);
+    console.log(
+      "PostgreSQL onboarding passed: CLI registration, blocking question, human approval, restart and approved context.",
+    );
+  } finally {
+    try {
+      await api?.close();
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  try {
+    await run();
+  } catch (error) {
+    // Database exceptions may include entire queries and fixture payloads.
+    const code = error.cause?.code ?? error.code;
+    const constraint = error.cause?.constraint_name;
+    console.error("PostgreSQL onboarding failed:", code ?? error.message, constraint ?? "");
+    process.exitCode = 1;
+  }
+}

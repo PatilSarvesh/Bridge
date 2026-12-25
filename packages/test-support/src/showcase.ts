@@ -1295,6 +1295,8 @@ export async function seedShowcaseData(options: ShowcaseSeedOptions): Promise<vo
         if (!(await scopedRepository.getAssumption(assumption.id))) await scopedRepository.saveAssumption(assumption);
       }
 
+      const initialApproval =
+        "Approve the initial 90-day pilot window pending a separate production retention decision.";
       const prdV1 = artifactVersion({
         id: "av_showcase_prd_v1",
         artifactId: a.prd,
@@ -1316,7 +1318,19 @@ export async function seedShowcaseData(options: ShowcaseSeedOptions): Promise<vo
             body: "Please align the period with the contractual dispute window before approval.",
             createdAt: shiftedIso(anchor, -16, 2),
           },
+          {
+            id: "arv_showcase_prd_v1_approval",
+            artifactVersionId: "av_showcase_prd_v1",
+            reviewerId: businessAnalyst.id,
+            reviewerType: businessAnalyst.type,
+            status: "approved",
+            body: initialApproval,
+            createdAt: shiftedIso(anchor, -15),
+          },
         ],
+        approvedById: businessAnalyst.id,
+        approvalRationale: initialApproval,
+        approvedAt: shiftedIso(anchor, -15),
         requiredApprovals: 1,
         reviewerAssignment: reviewerAssignment(
           "ara_showcase_prd_v1",
@@ -1846,7 +1860,7 @@ Consumers ignore unknown additive fields. Breaking changes require a new event v
           outboxEventId: "evt_showcase_processed",
           channel: "slack",
           dedupeKey: "demo-retention-accepted",
-          destinationHash: "sha256:demo-project-channel",
+          destinationHash: contentHash("demo-project-channel"),
           status: "delivered",
           attemptCount: 1,
           preference: "immediate",
@@ -1861,7 +1875,7 @@ Consumers ignore unknown additive fields. Breaking changes require a new event v
           outboxEventId: "evt_showcase_pending",
           channel: "email",
           dedupeKey: "demo-protected-rollout",
-          destinationHash: "sha256:demo-reviewer",
+          destinationHash: contentHash("demo-reviewer"),
           status: "deferred",
           attemptCount: 0,
           preference: "digest",
@@ -1876,7 +1890,7 @@ Consumers ignore unknown additive fields. Breaking changes require a new event v
           outboxEventId: "evt_showcase_dead_letter",
           channel: "slack",
           dedupeKey: "demo-revoked-export",
-          destinationHash: "sha256:demo-project-channel",
+          destinationHash: contentHash("demo-project-channel"),
           status: "failed",
           attemptCount: 8,
           preference: "immediate",

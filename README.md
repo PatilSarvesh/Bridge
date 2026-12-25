@@ -252,6 +252,8 @@ pnpm exec bridge install --client cursor --dry-run
 
 ## Fresh-project acceptance test
 
+For a repeatable CLI-to-REST test with a disposable PostgreSQL database, follow the [onboarding check](docs/runbooks/pilot-readiness.md#postgresql-onboarding-check). It includes a blocked agent, a simulated human decision and approved context retrieval after an API restart.
+
 Start the Bridge API and UI from this repository in separate terminals:
 
 ```bash
