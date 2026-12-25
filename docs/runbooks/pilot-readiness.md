@@ -19,6 +19,24 @@ pnpm pilot:readiness -- --strict
 
 Strict mode returns exit code `10` while any criterion still requires external evidence. The command reads one repository file, performs no network calls, never opens a database connection, never starts a worker, and never changes repository state. `repository_verified` means repeatable local/CI evidence; it is not equivalent to `complete` when a criterion also requires external evidence.
 
+## PostgreSQL onboarding check
+
+Use only a disposable test cluster. This check **writes** synthetic project, run, question, decision and audit records, which remain in the test database. It removes its temporary CLI workspace and closes the API. It never starts a worker. Do not forward a shared or production database to a loopback port.
+
+For the repository's local Docker defaults, after `pnpm services:up`:
+
+```bash
+unset DATABASE_URL BRIDGE_DEV_SEED_DATABASE_URL
+export BRIDGE_TEST_DATABASE_URL='postgresql://bridge:bridge@127.0.0.1:5433/bridge_test'
+export BRIDGE_TEST_RUNTIME_DATABASE_URL='postgresql://bridge_runtime:bridge_runtime@127.0.0.1:5433/bridge_test'
+DATABASE_URL="$BRIDGE_TEST_DATABASE_URL" pnpm db:migrate
+psql -X "$BRIDGE_TEST_DATABASE_URL" -f scripts/provision-postgres-roles.sql
+pnpm build
+pnpm pilot:onboarding
+```
+
+Both URLs must use the same port on `127.0.0.1` and the database name `bridge_test`. Use a separate bootstrap login and the non-superuser `bridge_runtime` login. The check starts a loopback API, registers a fresh CLI project, retries a blocking question, verifies agent denial and simulated human acceptance, then reopens the API and database pool before checking the continuation and approved context. This does not replace a live human exercise or staging evidence.
+
 ## Repeatable local evidence
 
 Run the guarded local sequence when Docker PostgreSQL is available. It requires explicit loopback targets so a local readiness run cannot accidentally use a shared or production database:
