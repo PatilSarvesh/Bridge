@@ -176,11 +176,24 @@ export function extractRestRouteBlocks(source) {
   });
 }
 
+export async function readRestRouteBlocks(root = repositoryRoot) {
+  const source = path.join(root, "apps/api/src");
+  const routes = path.join(source, "routes");
+  const files = (await readdir(routes))
+    .filter((name) => name.endsWith(".ts") && !/\.(test|spec)\.ts$/.test(name))
+    .sort()
+    .map((name) => path.join(routes, name));
+  files.unshift(path.join(source, "app.ts"));
+  // Stop each final handler at its own file boundary so another module cannot supply its validation.
+  const blocks = await Promise.all(files.map(async (file) => extractRestRouteBlocks(await readFile(file, "utf8"))));
+  return blocks.flat();
+}
+
 export async function findContractViolations(root = repositoryRoot) {
   const baseline = await readJson(root, "config/transport-contract-baseline.json");
-  const apiSource = await readFile(path.join(root, "apps/api/src/app.ts"), "utf8");
+  const restBlocks = await readRestRouteBlocks(root);
   const mcpSource = await readFile(path.join(root, "apps/mcp/src/bridge-server.ts"), "utf8");
-  const actualRest = extractRestRoutes(apiSource);
+  const actualRest = restBlocks.map(({ name }) => name).sort();
   const actualMcp = extractMcpTools(mcpSource);
   const expectedRest = [...baseline.rest].sort();
   const expectedMcp = [...baseline.mcp].sort();
@@ -198,7 +211,7 @@ export async function findContractViolations(root = repositoryRoot) {
   }
 
   const bodylessWrites = new Set(baseline.bodylessRestWrites);
-  for (const block of extractRestRouteBlocks(apiSource)) {
+  for (const block of restBlocks) {
     if (!/^(POST|PATCH|PUT|DELETE) \/v1\//.test(block.name)) continue;
     if (bodylessWrites.has(block.name)) continue;
     if (!/\.parse\(/.test(block.source)) {
