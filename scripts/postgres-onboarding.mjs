@@ -129,7 +129,7 @@ async function run() {
   try {
     await mkdir(cwd);
     ({ executable: cli } = await installLocalCli(temporaryRoot, cwd));
-    api = await startApi(targets, browserMode ? 4000 : 0);
+    api = await startApi(targets);
     const preflight = await agent("doctor", "--api-only", "--require-postgres", "--api-url", api.url);
     assert.equal(preflight.ok, true);
     assert.equal(preflight.configured, false);

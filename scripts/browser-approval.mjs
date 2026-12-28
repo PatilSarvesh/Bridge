@@ -5,6 +5,7 @@ import { createRequire } from "node:module";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
+import { pilotBrowserRoute } from "./browser-pilot-routing.mjs";
 
 const web = fileURLToPath(new URL("../apps/web/", import.meta.url));
 const next = createRequire(join(web, "package.json")).resolve("next/dist/bin/next");
@@ -53,14 +54,22 @@ export async function reviewInBrowser({ projectId, questionId, owner, publicatio
     page.setDefaultTimeout(15000);
     const errors = [];
     page.on("pageerror", (error) => errors.push(error.name));
-    // A build pointed at another API must never receive test requests.
-    await page.route("**/*", (route) => {
-      const origin = new URL(route.request().url()).origin;
-      return [dashboard.url, apiUrl].includes(origin) ? route.continue() : route.abort();
+    // The public API origin is embedded in the build. Never send requests there directly;
+    // it may be another Bridge instance. Forward only to our ephemeral API, without redirects.
+    await page.route("**/*", async (route) => {
+      const request = pilotBrowserRoute(route.request().url(), dashboard.url, apiUrl);
+      if (request.kind === "dashboard") return route.continue();
+      if (request.kind === "blocked") return route.abort();
+      const response = await route.fetch({ url: request.target, maxRedirects: 0, timeout: 5_000 });
+      if (response.status() >= 300 && response.status() < 400) return route.abort();
+      return route.fulfill({ response });
     });
     async function submit(label, path) {
       const [response] = await Promise.all([
-        page.waitForResponse((res) => res.url() === apiUrl + path && res.request().method() === "POST"),
+        page.waitForResponse((res) => {
+          const request = pilotBrowserRoute(res.url(), dashboard.url, apiUrl);
+          return request.kind === "api" && request.target === apiUrl + path && res.request().method() === "POST";
+        }),
         page.getByRole("button", { name: label, exact: true }).click(),
       ]);
       assert.equal(response.status(), 201, label);

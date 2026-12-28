@@ -40,11 +40,15 @@ Both URLs must use the same port on `127.0.0.1` and the database name `bridge_te
 
 ### Dashboard approval check
 
-Use the same disposable cluster, test URLs and build as above. Install Google Chrome and leave port 4000 free. Build with `NEXT_PUBLIC_BRIDGE_API_URL` unset or set to `http://127.0.0.1:4000` (Next.js embeds this at build time), then run:
+Use the same disposable cluster, test URLs and build as above. Install Google Chrome. Build with `NEXT_PUBLIC_BRIDGE_API_URL` unset or set to `http://127.0.0.1:4000` (Next.js embeds this at build time), then run:
 
 ```bash
 pnpm pilot:browser
 ```
+
+The test assigns free loopback ports to both processes. Its isolated browser forwards requests for
+the build's API origin to the test-owned API without following redirects, so an existing API on port
+4000 is neither contacted nor stopped. Leave other origins out of the test build.
 
 This starts the built API entrypoint and Next.js in separate loopback processes and drives headless Chrome in an isolated browser context. It does not use a signed-in browser profile. It repeats the real CLI handoff, choosing a non-recommended answer through the dashboard. It checks that blank and short explanations cannot be submitted, posts review feedback, verifies drafts cannot be pulled, and approves the exact specification version. Both onboarding modes stop the API process and start a new process on the same address before the CLI retrieves approved context. Browser mode additionally checks manifest identity, content hash and exported Markdown. The temporary workspace and test processes are cleaned up; synthetic records remain in the test database.
 
