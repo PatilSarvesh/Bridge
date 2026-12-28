@@ -760,6 +760,8 @@ Acceptance criteria:
 5. Global and repository-local installation are documented, including the direct local binary fallback. **Implemented.**
 6. Registry publication is not attempted until the owner selects and verifies a controlled package scope. **Preserved as an explicit boundary.**
 
+The isolated PostgreSQL onboarding and Chrome workflows also install the local tarball and execute the actual installed Bridge binary for registration, governed work, and post-restart retrieval. No release tag or registry is required.
+
 ## 15. E7 — Assumptions
 
 ### BRG-070 — Record a policy-compliant assumption

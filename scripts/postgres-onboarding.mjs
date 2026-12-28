@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
+import { installLocalCli } from "./installed-cli.mjs";
 
 const execute = promisify(execFile);
 
@@ -75,11 +76,12 @@ async function startApi(targets, port = 0) {
 async function run() {
   const targets = onboardingTargets(process.env);
   const browserMode = process.argv.includes("--browser");
-  const cwd = await mkdtemp(join(tmpdir(), "bridge-onboarding-"));
-  const cli = fileURLToPath(new URL("../apps/cli/dist/index.js", import.meta.url));
+  const temporaryRoot = await mkdtemp(join(tmpdir(), "bridge-onboarding-"));
+  const cwd = join(temporaryRoot, "fresh-project");
+  let cli;
   async function bridge(principal, ...args) {
     try {
-      const { stdout } = await execute(process.execPath, [cli, ...args], {
+      const { stdout } = await execute(cli, args, {
         cwd,
         timeout: 20000,
         env: { PATH: process.env.PATH, BRIDGE_PRINCIPAL_ID: principal },
@@ -94,6 +96,8 @@ async function run() {
   const owner = "usr_architect";
   let api;
   try {
+    await mkdir(cwd);
+    ({ executable: cli } = await installLocalCli(temporaryRoot, cwd));
     api = await startApi(targets, browserMode ? 4000 : 0);
     const preflight = await agent("doctor", "--api-only", "--require-postgres", "--api-url", api.url);
     assert.equal(preflight.ok, true);
@@ -302,7 +306,7 @@ async function run() {
     try {
       await api?.close();
     } finally {
-      await rm(cwd, { recursive: true, force: true });
+      await rm(temporaryRoot, { recursive: true, force: true });
     }
   }
 }

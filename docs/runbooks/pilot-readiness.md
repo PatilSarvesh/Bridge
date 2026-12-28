@@ -32,10 +32,11 @@ export BRIDGE_TEST_RUNTIME_DATABASE_URL='postgresql://bridge_runtime:bridge_runt
 DATABASE_URL="$BRIDGE_TEST_DATABASE_URL" pnpm db:migrate
 psql -X "$BRIDGE_TEST_DATABASE_URL" -f scripts/provision-postgres-roles.sql
 pnpm build
+pnpm cli:pack
 pnpm pilot:onboarding
 ```
 
-Both URLs must use the same port on `127.0.0.1` and the database name `bridge_test`. Use a separate bootstrap login and the non-superuser `bridge_runtime` login. The check starts a loopback API, runs the strict `bridge doctor --api-only --require-postgres` preflight before registering a fresh CLI project, checks the configured project, retries a blocking question and publishes a run-linked PRD, ADR, API contract and test plan. It verifies explicit-run `bridge conformance` before simulated human acceptance and again after reopening the API and database pool. It also verifies agent denial, continuation and approved context. This synthetic flow does not replace a live human exercise, an independent vendor-agent run or staging evidence.
+Both URLs must use the same port on `127.0.0.1` and the database name `bridge_test`. Use a separate bootstrap login and the non-superuser `bridge_runtime` login. The check installs the local CLI tarball offline under a temporary prefix, starts a loopback API and uses the installed binary throughout. It runs the strict `bridge doctor --api-only --require-postgres` preflight before registering a fresh CLI project, checks the configured project, retries a blocking question and publishes a run-linked PRD, ADR, API contract and test plan. It verifies explicit-run `bridge conformance` before simulated human acceptance and again after reopening the API and database pool. It also verifies agent denial, continuation and approved context. This synthetic flow does not replace a live human exercise, an independent vendor-agent run or staging evidence.
 
 ### Dashboard approval check
 
