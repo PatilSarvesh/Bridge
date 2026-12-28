@@ -62,8 +62,10 @@ DATABASE_URL="$BRIDGE_DEV_SEED_DATABASE_URL" pnpm db:migrate
 pnpm dev:api
 ```
 
-API startup uses the development seed connection only to idempotently write the fixed local
-fixtures, closes it, and then builds the API runtime on `DATABASE_URL`. The seed variable is a
+API startup first checks the live `DATABASE_URL` connection with the application's existing
+non-superuser, `NOBYPASSRLS` health check. Only then does it open the development seed connection to
+idempotently write the fixed local fixtures. It closes the seed connection and builds the API runtime
+on the checked pool. A failed runtime check opens no seed pool. The seed variable is a
 local-development escape hatch for fixture creation, not a production configuration; it must not
 be set for a deployed API or MCP process. OIDC-enabled deployments do not seed development
 fixtures.
@@ -71,7 +73,7 @@ fixtures.
 In this development path both connections must be explicit PostgreSQL URLs on `127.0.0.1` with
 the same port and simple database name, different roles, and no URL options. The check runs before
 either pool is opened. It checks the configured destination and role names, not the actual database
-behind a tunnel or the roles' grants. Keep using a disposable local cluster and the documented role
+behind a tunnel, and the live role check does not verify all grants. Keep using a disposable local cluster and the documented role
 reconciliation procedure.
 
 Use the repository's idempotent role/grant reconciliation script with a separate
