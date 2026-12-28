@@ -113,6 +113,8 @@ For contributors and coding agents, start with [`CONTRIBUTING.md`](CONTRIBUTING.
 
 By default the API uses a seeded in-memory repository. To preserve agent-run metadata, assumptions, questions, accepted decisions, specifications, context snapshots, continuation locators, audit events, in-app notifications, and their transactional delivery intents across API restarts, provide a PostgreSQL database. Durable local development without OIDC uses a separate explicit bootstrap connection for the fixed demo fixtures; the API itself stays on the non-superuser runtime role:
 
+Both local URLs must use `127.0.0.1`, the same explicit port and database name, and different PostgreSQL roles. Use a simple database name and no URL query options. The startup check rejects mismatches before opening either connection. Do not tunnel a shared or production database to a local port.
+
 ```bash
 export DATABASE_URL=postgresql://bridge_runtime:bridge_runtime@127.0.0.1:5433/bridge
 export BRIDGE_DEV_SEED_DATABASE_URL=postgresql://bridge:bridge@127.0.0.1:5433/bridge

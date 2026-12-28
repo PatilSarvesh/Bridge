@@ -185,6 +185,8 @@ Acceptance criteria:
 
 Published PostgreSQL and MinIO ports are explicitly bound to IPv4 loopback, including with custom host port numbers. Reapply `services:up` to older running containers; do not reset their volumes.
 
+Automatic development fixture seeding rejects remote or mismatched runtime/seed URLs before opening a pool. The pair must use the same explicit loopback target with different role names. This is not a substitute for isolation and role provisioning.
+
 ### BRG-004 — Add continuous integration and contract checks
 
 - **Priority:** P0

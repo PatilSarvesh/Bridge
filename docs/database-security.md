@@ -68,6 +68,12 @@ local-development escape hatch for fixture creation, not a production configurat
 be set for a deployed API or MCP process. OIDC-enabled deployments do not seed development
 fixtures.
 
+In this development path both connections must be explicit PostgreSQL URLs on `127.0.0.1` with
+the same port and simple database name, different roles, and no URL options. The check runs before
+either pool is opened. It checks the configured destination and role names, not the actual database
+behind a tunnel or the roles' grants. Keep using a disposable local cluster and the documented role
+reconciliation procedure.
+
 Use the repository's idempotent role/grant reconciliation script with a separate
 role-management-capable operator connection. It creates missing roles without
 passwords, reconciles `NOSUPERUSER`/`NOBYPASSRLS`/`BYPASSRLS`, grants the required
