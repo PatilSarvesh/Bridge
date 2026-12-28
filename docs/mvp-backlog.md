@@ -716,6 +716,8 @@ Acceptance criteria:
 3. Wait is bounded, interruptible, and does not busy-poll.
 4. Exit codes distinguish success, invalid input, configuration, connection failure, unresolved wait, policy denial, not found, and conflict.
 
+The CLI wait deadline includes request latency and aborts in-flight fetches. A zero timeout means one read with a separate five-second request budget. Healthy pending approvals and request timeouts retain different exit codes.
+
 ### BRG-064 — Bootstrap a fresh agent repository into Bridge
 
 - **Priority:** P0

@@ -3231,6 +3231,44 @@ async function runConformance(
   }
 }
 
+async function pollQuestionBeforeDeadline(
+  questionId: string,
+  milliseconds: number,
+  connection: ConnectionOptions,
+  runtime: CliRuntime,
+): Promise<unknown> {
+  const controller = new AbortController();
+  const scopedRuntime: CliRuntime = {
+    ...runtime,
+    fetch: (input, init) => {
+      const signal = init?.signal ? AbortSignal.any([init.signal, controller.signal]) : controller.signal;
+      signal.throwIfAborted();
+      return runtime.fetch(input, { ...init, signal });
+    },
+  };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          reject(
+            new CliError(
+              "WAIT_REQUEST_TIMEOUT",
+              "Bridge did not answer the question check within its request budget. Check API readiness before retrying.",
+              cliExitCodes.connection,
+              { questionId },
+            ),
+          );
+          controller.abort();
+        }, Math.ceil(milliseconds));
+      }),
+      bridgeFetch(`/v1/questions/${encodeURIComponent(questionId)}`, connection, scopedRuntime),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function executeCli(args: readonly string[], runtime: CliRuntime): Promise<void> {
   if (args.length === 0 || args.includes("--help") || args.includes("-h")) {
     runtime.stdout(`${usage()}\n`);
@@ -3701,8 +3739,8 @@ async function executeCli(args: readonly string[], runtime: CliRuntime): Promise
   if (command === "wait") {
     const questionId = firstPositional(args);
     if (!questionId) throw new CliError("QUESTION_REQUIRED", "A question ID is required.", cliExitCodes.usage);
-    const timeout = Number(optionValue(args, "--timeout") ?? 60);
-    const interval = Number(optionValue(args, "--interval") ?? 2);
+    const timeout = Number(args.includes("--timeout") ? optionValue(args, "--timeout") || NaN : 60);
+    const interval = Number(args.includes("--interval") ? optionValue(args, "--interval") || NaN : 2);
     if (!Number.isFinite(timeout) || timeout < 0 || timeout > 3_600 || !Number.isFinite(interval) || interval <= 0) {
       throw new CliError(
         "INVALID_WAIT",
@@ -3710,11 +3748,17 @@ async function executeCli(args: readonly string[], runtime: CliRuntime): Promise
         cliExitCodes.usage,
       );
     }
-    let elapsed = 0;
+    const startedAt = performance.now();
+    const deadline = startedAt + timeout * 1_000;
+    let status = "unknown";
     while (true) {
-      const question = await bridgeFetch(`/v1/questions/${encodeURIComponent(questionId)}`, connection, runtime);
+      const remaining = deadline - performance.now();
+      if (timeout > 0 && remaining <= 0) break;
+      // A zero timeout requests one check without polling. That check is still bounded.
+      const budget = timeout === 0 ? 5_000 : remaining;
+      const question = await pollQuestionBeforeDeadline(questionId, budget, connection, runtime);
       const record = asRecord(question);
-      const status = String(record?.status ?? "unknown");
+      status = String(record?.status ?? "unknown");
       if (status === "accepted") {
         const responses = Array.isArray(record?.responses) ? record.responses : [];
         const acceptedResponse = responses
@@ -3738,18 +3782,17 @@ async function executeCli(args: readonly string[], runtime: CliRuntime): Promise
           { questionId, status },
         );
       }
-      if (elapsed >= timeout) {
-        throw new CliError(
-          "QUESTION_PENDING",
-          `Question ${questionId} is still awaiting a human decision.`,
-          cliExitCodes.pending,
-          { questionId, status, waitedSeconds: elapsed },
-        );
-      }
-      const waitSeconds = Math.min(interval, timeout - elapsed);
-      await runtime.sleep(waitSeconds * 1_000);
-      elapsed += waitSeconds;
+      if (timeout === 0) break;
+      const remainingAfterCheck = deadline - performance.now();
+      if (remainingAfterCheck <= 0) break;
+      await runtime.sleep(Math.ceil(Math.min(interval * 1_000, remainingAfterCheck)));
     }
+    throw new CliError(
+      "QUESTION_PENDING",
+      `Question ${questionId} is still awaiting a human decision.`,
+      cliExitCodes.pending,
+      { questionId, status, waitedSeconds: timeout },
+    );
   }
 
   if (command === "pending") {
