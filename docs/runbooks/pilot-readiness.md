@@ -72,7 +72,7 @@ export BRIDGE_RESTORE_DATABASE_URL='postgresql://bridge:bridge@127.0.0.1:5433/br
 pnpm pilot:readiness:local
 ```
 
-The command runs the PostgreSQL integration suite (including tenant-isolation and role checks), the read-only restore verifier, and the packaged fresh-project CLI smoke test. It requires two different database names and refuses a restore target that matches `DATABASE_URL`. Its bounded report contains only host/port/database metadata and check status, not connection strings.
+The command runs the PostgreSQL integration suite (including tenant-isolation and role checks), the read-only restore verifier, and the packaged fresh-project CLI smoke test. It requires explicit `127.0.0.1` ports, two distinct non-default database names, and no connection options. Neither target can share a database name with `DATABASE_URL` or `BRIDGE_DEV_SEED_DATABASE_URL`, even via a different hostname or port. The tool checks configuration only; never forward a remote database to a local port for this exercise. Its bounded report contains only host/port/database metadata and check status, not connection strings.
 
 The local `bridge_restore` target must contain a separately restored copy to count as a recovery exercise. Running the verifier against a freshly migrated local database proves schema and verifier behavior only; it does not satisfy BRG-103's dated isolated restore evidence. Do not use `services:reset` or any destructive database command as part of a readiness review.
 
