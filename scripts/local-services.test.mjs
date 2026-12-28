@@ -35,3 +35,18 @@ test("compose declares durable local dependencies and health gating", async () =
   assert.match(contents, /POSTGRES_PASSWORD: bridge/);
   assert.doesNotMatch(contents, /BRIDGE_POSTGRES_(DB|USER|PASSWORD)/);
 });
+
+test("every published local service port has a fixed loopback bind address", async () => {
+  const contents = await readFile(new URL("../infra/containers/compose.yaml", import.meta.url), "utf8");
+  const published = [...contents.matchAll(/^    ports:\n((?:^      - .*\n)+)/gm)].flatMap(([, block]) =>
+    block
+      .trimEnd()
+      .split("\n")
+      .map((line) => line.trim()),
+  );
+  assert.deepEqual(published, [
+    '- "127.0.0.1:${BRIDGE_POSTGRES_PORT:-5433}:5432"',
+    '- "127.0.0.1:${BRIDGE_OBJECT_STORAGE_PORT:-9000}:9000"',
+    '- "127.0.0.1:${BRIDGE_OBJECT_STORAGE_CONSOLE_PORT:-9001}:9001"',
+  ]);
+});

@@ -65,6 +65,9 @@ PostgreSQL on port `5433` so it does not compete with a PostgreSQL installation 
 port `5432`, plus an S3-compatible MinIO endpoint on ports `9000` and `9001` for local storage
 experiments. The current artifact implementation still stores specification bodies in PostgreSQL;
 MinIO is a local compatibility service, not a claim that object storage is wired into production.
+All three published ports bind explicitly to `127.0.0.1`, even when you override their port numbers.
+If the stack is already running from an older checkout, run `pnpm services:up` again to apply the
+binding change; this does not reset the named data volumes.
 
 ```bash
 pnpm services:up
