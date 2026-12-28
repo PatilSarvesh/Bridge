@@ -9,6 +9,35 @@ import { promisify } from "node:util";
 import { installLocalCli } from "./installed-cli.mjs";
 
 const execute = promisify(execFile);
+const outsider = "usr_outsider";
+
+function requestAs(apiUrl, principal, path, body) {
+  return fetch(`${apiUrl}${path}`, {
+    redirect: "error",
+    signal: AbortSignal.timeout(5_000),
+    headers: { "content-type": "application/json", "x-bridge-principal-id": principal },
+    ...(body === undefined ? {} : { method: "POST", body: JSON.stringify(body) }),
+  });
+}
+
+async function expectOutsiderNotFound(apiUrl, path, code, body) {
+  const response = await requestAs(apiUrl, outsider, path, body);
+  assert.equal(response.status, 404, code);
+  assert.equal((await response.json()).code, code);
+}
+
+async function verifyProjectIsolation(apiUrl, projectId, otherProjectId) {
+  const response = await requestAs(apiUrl, outsider, "/v1/projects");
+  assert.equal(response.status, 200);
+  const { items } = await response.json();
+  assert.ok(
+    items.some(({ id }) => id === otherProjectId),
+    "The second organization can list its own project",
+  );
+  assert.ok(!items.some(({ id }) => id === projectId), "The pilot project remains hidden from the second organization");
+  await expectOutsiderNotFound(apiUrl, `/v1/projects/${projectId}/decisions`, "PROJECT_NOT_FOUND");
+  await expectOutsiderNotFound(apiUrl, `/v1/projects/${projectId}/artifacts`, "PROJECT_NOT_FOUND");
+}
 
 export function onboardingTargets(env) {
   if (env.NODE_ENV === "production" || env.DATABASE_URL || env.BRIDGE_DEV_SEED_DATABASE_URL) {
@@ -134,6 +163,7 @@ async function run() {
     assert.equal(preflight.ok, true);
     assert.equal(preflight.configured, false);
     assert.equal(preflight.repositoryBackend, "postgresql");
+    const projectKey = randomUUID();
     const project = await bridge(
       owner,
       "init",
@@ -142,11 +172,22 @@ async function run() {
       "--client",
       "codex",
       "--require-postgres",
+      "--idempotency-key",
+      projectKey,
       "--api-url",
       api.url,
     );
     assert.ok(project.projectId);
     assert.equal(project.registrationDisposition, "created");
+    const otherRegistration = await requestAs(api.url, outsider, "/v1/projects", {
+      name: "Synthetic second organization project",
+      idempotencyKey: projectKey,
+      decisionOwnerIds: [],
+    });
+    assert.equal(otherRegistration.status, 201);
+    const { project: otherProject } = await otherRegistration.json();
+    assert.notEqual(otherProject.id, project.projectId);
+    await verifyProjectIsolation(api.url, project.projectId, otherProject.id);
     assert.match(await readFile(join(cwd, "AGENTS.md"), "utf8"), /Bridge/);
     const doctor = await agent("doctor", "--require-postgres");
     assert.equal(doctor.ok, true);
@@ -188,13 +229,12 @@ async function run() {
     assert.equal(pending.canContinue, false);
     assert.equal(pending.run.status, "waiting_for_human");
     assert.deepEqual(pending.remainingQuestionIds, [questionId]);
-    const accept = (principal) =>
-      fetch(`${api.url}/v1/questions/${questionId}/accept`, {
-        method: "POST",
-        headers: { "content-type": "application/json", "x-bridge-principal-id": principal },
-        body: JSON.stringify({ optionKey: "local", rationale: "The first release is a single-device prototype." }),
-      });
+    const questionPath = `/v1/questions/${questionId}`;
+    const acceptance = { optionKey: "local", rationale: "The first release is a single-device prototype." };
+    const accept = (principal) => requestAs(api.url, principal, `${questionPath}/accept`, acceptance);
     assert.equal((await accept("agt_codex")).status, 403);
+    await expectOutsiderNotFound(api.url, questionPath, "QUESTION_NOT_FOUND");
+    await expectOutsiderNotFound(api.url, `${questionPath}/accept`, "QUESTION_NOT_FOUND", acceptance);
     const context = (runId) => agent("context", "--task", task, "--component", "storage", "--run-id", runId);
     assert.equal((await context(run.id)).items.length, 0);
     const documents = [
@@ -239,6 +279,16 @@ async function run() {
 
     let decision;
     const publication = publications.get("prd");
+    const artifactPath = `/v1/artifacts/${publication.artifact.id}`;
+    await expectOutsiderNotFound(api.url, artifactPath, "ARTIFACT_NOT_FOUND");
+    await expectOutsiderNotFound(
+      api.url,
+      `/v1/artifact-versions/${publication.version.id}/approve`,
+      "ARTIFACT_NOT_FOUND",
+      {
+        rationale: "This approval must not cross the project tenant boundary.",
+      },
+    );
     let approvedPrd;
     let newerPrd;
     const draftMarker = "Draft only: allow hosted storage even without human approval.";
@@ -292,6 +342,11 @@ async function run() {
     api = undefined;
     api = await startApi(targets, port);
     assert.notEqual(api.pid, previousPid);
+    await verifyProjectIsolation(api.url, project.projectId, otherProject.id);
+    await expectOutsiderNotFound(api.url, questionPath, "QUESTION_NOT_FOUND");
+    await expectOutsiderNotFound(api.url, artifactPath, "ARTIFACT_NOT_FOUND");
+    await expectOutsiderNotFound(api.url, `/v1/runs/${run.id}`, "RUN_NOT_FOUND");
+    await expectOutsiderNotFound(api.url, `/v1/decisions/${decision.id}/impact`, "DECISION_NOT_FOUND");
     assert.equal((await conformance()).ok, true);
     assert.equal((await agent("wait", questionId, "--timeout", "2")).decisionId, decision.id);
     const continuation = await handoff();

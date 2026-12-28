@@ -1164,6 +1164,8 @@ Acceptance criteria:
 5. Pilot users receive onboarding and explicit auto-resume limitations.
 6. Owners and response process exist for incidents and user feedback.
 
+Local onboarding tests add synthetic two-organization REST evidence on the real PostgreSQL runtime role: same registration key creates separate projects, foreign records return masked 404s, and foreign approval attempts are rejected. This does not mark live tenant/security review complete.
+
 Implementation note: `pnpm pilot:readiness` validates and reports the six-criterion `config/pilot-readiness.json` manifest without network or database access. `--strict` returns exit code `10` until deployment owners attach private evidence for staging, live tenant/security checks, recovery/provider exercises, onboarding acknowledgement, and named response ownership. The repository deliberately does not mark those external controls complete or store their sensitive evidence.
 
 ## 20. E12 — Post-MVP intelligence and integrations

@@ -59,6 +59,8 @@ This masks record existence while preserving `FORBIDDEN` for an authenticated pr
 
 ## Automated evidence
 
+- The packaged PostgreSQL onboarding and Chrome flows also exercise the built API with two seeded development organizations. A second-organization administrator can register and list its own project, but cannot see or approve the pilot's records before or after the API process restarts. This covers that synthetic REST path, not live OIDC or staging isolation.
+
 - `packages/domain/src/index.test.ts` covers project-role isolation, same-organization org-admin inheritance, cross-organization denial, configured decision-owner approval, and non-human approval denial.
 - `packages/application/src/index.test.ts` covers matrix-level human/agent policies, administrator-only reassignment with active-human targets and rollback, same-organization and cross-organization ID guessing for all implemented aggregate types, search/inbox/notification/outbox/audit isolation, and stable absent-versus-inaccessible errors.
 - `apps/api/src/app.test.ts` covers REST scope enforcement, resource-specific ID masking, administrator-only versioned reassignment, quorum policy validation, human-only approval/override, protected-review sequencing, audit-reason export, and exactly one successful decision under concurrent protected acceptance requests.

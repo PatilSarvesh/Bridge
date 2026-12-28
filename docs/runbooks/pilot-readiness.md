@@ -38,6 +38,11 @@ pnpm pilot:onboarding
 
 Both URLs must use the same port on `127.0.0.1` and the database name `bridge_test`. Use a separate bootstrap login and the non-superuser `bridge_runtime` login. The check installs the local CLI tarball offline under a temporary prefix, starts a loopback API and uses the installed binary throughout. It runs the strict `bridge doctor --api-only --require-postgres` preflight before registering a fresh CLI project, checks the configured project, retries a blocking question and publishes a run-linked PRD, ADR, API contract and test plan. It verifies explicit-run `bridge conformance` before simulated human acceptance and again after reopening the API and database pool. It also verifies agent denial, continuation and approved context. This synthetic flow does not replace a live human exercise, an independent vendor-agent run or staging evidence.
 
+Both onboarding modes also register a synthetic project in a second organization. They verify that
+its administrator can see that project but not the pilot's decisions, questions, specifications or
+runs, and that cross-organization approval attempts return masked not-found errors. This evidence
+uses development identities and does not satisfy the live tenant/security review.
+
 ### Dashboard approval check
 
 Use the same disposable cluster, test URLs and build as above. Install Google Chrome. Build with `NEXT_PUBLIC_BRIDGE_API_URL` unset or set to `http://127.0.0.1:4000` (Next.js embeds this at build time), then run:
