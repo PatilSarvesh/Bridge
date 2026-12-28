@@ -53,7 +53,7 @@ export const guideSteps: readonly GuideStep[] = [
       "Initialization registers a separate Bridge project and writes repository-owned workflow files. Bridge preserves unrelated instruction content and creates the adapter for your chosen client.",
     codeLabel: "Project setup",
     code: 'pnpm exec bridge init --name "My Project" --client codex --api-url http://127.0.0.1:4000\npnpm exec bridge doctor',
-    note: "Use bridge init --dry-run to preview changes. If the project must use PostgreSQL, run the durable setup check below before registering it.",
+    note: "Use bridge init --dry-run to preview changes. Add --require-postgres to initialization if the project must survive an API restart.",
   },
   {
     number: "04",
@@ -114,7 +114,7 @@ export const guideModes: readonly GuideMode[] = [
     eyebrow: "Optional local mode",
     description: "Keep project state across API restarts with an isolated local database.",
     detail:
-      "Follow Durable PostgreSQL development in the Bridge README to set up the database and start the API. Run this check from your project before init. It fails if the API is using the in-memory demo.",
+      "Follow Durable PostgreSQL development in the Bridge README to set up the database and start the API. Preview readiness before init with the command below, or add --require-postgres to init to check and register in one command.",
     codeLabel: "Verify before initializing your project",
     code: "pnpm exec bridge doctor --api-only --require-postgres --api-url http://127.0.0.1:4000",
   },

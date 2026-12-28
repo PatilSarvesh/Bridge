@@ -106,6 +106,7 @@ async function run() {
       `Expense Tracker ${randomUUID()}`,
       "--client",
       "codex",
+      "--require-postgres",
       "--api-url",
       api.url,
     );

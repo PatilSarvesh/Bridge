@@ -676,6 +676,7 @@ Acceptance criteria:
 3. Existing conflicting configuration produces a diff and confirmation requirement. **Implemented for interactive runs; --force remains an explicit noninteractive override and --yes supports separately approved automation.**
 4. `--dry-run` prints proposed changes without mutating the API or repository. **Implemented with create/update/unchanged actions.**
 5. Command validates the mapping against the API. **Implemented through the authorized REST project read before any repository file is written.**
+6. `--require-postgres` fails before project registration or local writes if the API is not ready on PostgreSQL. Demo initialization remains available without the flag. Strict dry runs make only reads.
 
 ### BRG-062 — Install and diagnose the first agent adapter
 
