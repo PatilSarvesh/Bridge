@@ -1140,11 +1140,18 @@ export function QuestionsView({
                       </div>
                     </div>
                     <label htmlFor="rationale">Required decision rationale</label>
-                    <textarea id="rationale" value={rationale} onChange={(event) => setRationale(event.target.value)} />
+                    <textarea
+                      id="rationale"
+                      required
+                      maxLength={5000}
+                      placeholder="Explain your choice in at least 10 characters."
+                      value={rationale}
+                      onChange={(event) => setRationale(event.target.value)}
+                    />
                     <button
                       className="primary"
                       type="button"
-                      disabled={submitting || !selectedOption}
+                      disabled={submitting || !selectedOption || rationale.trim().length < 10}
                       onClick={() => void acceptDecision()}
                     >
                       {submitting ? "Creating decision…" : "Accept selected answer"}

@@ -74,6 +74,7 @@ async function startApi(targets, port = 0) {
 
 async function run() {
   const targets = onboardingTargets(process.env);
+  const browserMode = process.argv.includes("--browser");
   const cwd = await mkdtemp(join(tmpdir(), "bridge-onboarding-"));
   const cli = fileURLToPath(new URL("../apps/cli/dist/index.js", import.meta.url));
   async function bridge(principal, ...args) {
@@ -93,7 +94,7 @@ async function run() {
   const owner = "usr_architect";
   let api;
   try {
-    api = await startApi(targets);
+    api = await startApi(targets, browserMode ? 4000 : 0);
     const project = await bridge(
       owner,
       "init",
@@ -153,9 +154,24 @@ async function run() {
     assert.equal((await accept("agt_codex")).status, 403);
     const context = (runId) => agent("context", "--task", task, "--component", "storage", "--run-id", runId);
     assert.equal((await context(run.id)).items.length, 0);
-    const response = await accept(owner);
-    assert.equal(response.status, 201);
-    const decision = await response.json();
+    let decision;
+    let publication;
+    if (browserMode) {
+      const { reviewInBrowser } = await import("./browser-approval.mjs");
+      ({ decision, publication } = await reviewInBrowser({
+        projectId: project.projectId,
+        questionId,
+        owner,
+        runId: run.id,
+        cwd,
+        agent,
+        apiUrl: api.url,
+      }));
+    } else {
+      const response = await accept(owner);
+      assert.equal(response.status, 201);
+      decision = await response.json();
+    }
     assert.equal(decision.answer, "Browser storage");
     assert.equal(decision.ownerId, owner);
 
@@ -171,9 +187,26 @@ async function run() {
     const next = await agent("run", "start", "--task", task, "--continues", run.id, "--resume-key", resumeContextKey);
     assert.notEqual(next.run.id, run.id);
     assert.equal(next.run.continuesRunId, run.id);
-    const approved = (await context(next.run.id)).items.find((item) => item.id === decision.id);
+    const { items } = await context(next.run.id);
+    const approved = items.find((item) => item.id === decision.id);
     assert.equal(approved?.authority, "approved");
     assert.equal(approved.title, decision.answer);
+    if (publication) {
+      assert.ok(
+        items.some(
+          (item) => item.type === "artifact" && item.id === publication.version.id && item.authority === "approved",
+        ),
+      );
+      const pull = await agent("spec", "pull");
+      const manifest = JSON.parse(await readFile(join(cwd, pull.manifest), "utf8"));
+      assert.equal(manifest.items.length, 1);
+      const [entry] = manifest.items;
+      assert.equal(entry.versionId, publication.version.id);
+      assert.equal(entry.approvedById, owner);
+      assert.equal(entry.contentSha256, publication.version.contentSha256);
+      assert.equal(await readFile(join(cwd, entry.file), "utf8"), publication.version.body + "\n");
+      console.log("Browser approval passed: question, specification feedback, version approval and CLI retrieval.");
+    }
     console.log(
       "PostgreSQL onboarding passed: CLI registration, blocking question, human approval, restart and approved context.",
     );
@@ -193,7 +226,15 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     // Database exceptions may include entire queries and fixture payloads.
     const code = error.cause?.code ?? error.code;
     const constraint = error.cause?.constraint_name;
-    console.error("PostgreSQL onboarding failed:", code ?? error.message, constraint ?? "");
+    const source = error.stack
+      ?.split("\n")
+      .find((line) => /scripts\/(browser-approval|postgres-onboarding)\.mjs:\d+/.test(line));
+    console.error(
+      "PostgreSQL onboarding failed:",
+      code ?? error.message,
+      constraint ?? "",
+      source?.split("/scripts/").pop() ?? "",
+    );
     process.exitCode = 1;
   }
 }

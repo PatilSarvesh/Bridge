@@ -58,7 +58,7 @@ jobs:
       - name: Run repository quality gates, typecheck, tests, and production builds
         run: pnpm check
 
-      - name: Verify fresh CLI onboarding and human approval across a PostgreSQL API restart
+      - name: Verify CLI onboarding and Chrome approvals across a PostgreSQL API restart
         run: |
           export TEST_RUNTIME_PASSWORD="$(openssl rand -hex 24)"
           psql -X "$BRIDGE_TEST_DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
@@ -67,6 +67,7 @@ jobs:
           SQL
           export BRIDGE_TEST_RUNTIME_DATABASE_URL="postgresql://bridge_runtime:${TEST_RUNTIME_PASSWORD}@127.0.0.1:5432/bridge_test"
           pnpm pilot:onboarding
+          pnpm pilot:browser
 
       - name: Audit production dependencies
         run: pnpm dependency:check
