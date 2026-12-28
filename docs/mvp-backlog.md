@@ -852,6 +852,8 @@ Acceptance criteria:
 5. Agent identities cannot approve versions.
 6. Approval writes audit and outbox events atomically.
 
+The PostgreSQL browser pilot exercises a change request on a replacement draft, denial of direct approval for that exact version, rejection of agent self-approval, and human approval of a corrected version. The corrected approval replaces the first one in CLI context and snapshots after an API process restart.
+
 ### BRG-082 — Retrieve current artifact and display version history
 
 - **Priority:** P0

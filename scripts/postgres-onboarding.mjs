@@ -239,16 +239,44 @@ async function run() {
 
     let decision;
     const publication = publications.get("prd");
+    let approvedPrd;
+    let newerPrd;
+    const draftMarker = "Draft only: allow hosted storage even without human approval.";
     if (browserMode) {
+      async function publishRevision(body, draft = false) {
+        await writeFile(join(cwd, "replacement.md"), `# Proposed replacement\n\n${body}\n`);
+        return agent(
+          "spec",
+          "publish",
+          "--file",
+          "replacement.md",
+          "--title",
+          publication.artifact.title,
+          "--type",
+          "prd",
+          "--artifact-id",
+          publication.artifact.id,
+          "--reviewers",
+          owner,
+          "--run-id",
+          run.id,
+          "--component",
+          "storage",
+          ...(draft ? ["--draft"] : []),
+        );
+      }
       const { reviewInBrowser } = await import("./browser-approval.mjs");
-      decision = await reviewInBrowser({
+      ({ decision, replacement: approvedPrd } = await reviewInBrowser({
         projectId: project.projectId,
         questionId,
         owner,
         publication,
+        publishRevision,
         agent,
         apiUrl: api.url,
-      });
+      }));
+      newerPrd = await publishRevision(draftMarker, true);
+      assert.equal(newerPrd.version.status, "draft");
     } else {
       const response = await accept(owner);
       assert.equal(response.status, 201);
@@ -256,32 +284,6 @@ async function run() {
     }
     assert.equal(decision.answer, "Browser storage");
     assert.equal(decision.ownerId, owner);
-
-    const draftMarker = "Draft only: allow hosted storage even without human approval.";
-    let newerPrd;
-    if (browserMode) {
-      await writeFile(join(cwd, "replacement.md"), `# Proposed replacement\n\n${draftMarker}\n`);
-      newerPrd = await agent(
-        "spec",
-        "publish",
-        "--file",
-        "replacement.md",
-        "--title",
-        publication.artifact.title,
-        "--type",
-        "prd",
-        "--artifact-id",
-        publication.artifact.id,
-        "--reviewers",
-        owner,
-        "--run-id",
-        run.id,
-        "--component",
-        "storage",
-        "--draft",
-      );
-      assert.equal(newerPrd.version.status, "draft");
-    }
 
     // Reopen the canonical API in a new process on the same endpoint.
     const port = Number(new URL(api.url).port);
@@ -305,18 +307,19 @@ async function run() {
     if (browserMode) {
       assert.ok(
         items.some(
-          (item) => item.type === "artifact" && item.id === publication.version.id && item.authority === "approved",
+          (item) => item.type === "artifact" && item.id === approvedPrd.version.id && item.authority === "approved",
         ),
       );
+      assert.ok(!items.some((item) => item.id === publication.version.id || item.id === newerPrd.version.id));
       const pull = await agent("spec", "pull");
       const manifest = JSON.parse(await readFile(join(cwd, pull.manifest), "utf8"));
       assert.equal(manifest.items.length, 1);
       const [entry] = manifest.items;
-      assert.equal(entry.versionId, publication.version.id);
+      assert.equal(entry.versionId, approvedPrd.version.id);
       assert.equal(entry.approvedById, owner);
-      assert.equal(entry.contentSha256, publication.version.contentSha256);
+      assert.equal(entry.contentSha256, approvedPrd.version.contentSha256);
       const downloaded = await readFile(join(cwd, entry.file));
-      assert.equal(downloaded.toString("utf8"), publication.version.body);
+      assert.equal(downloaded.toString("utf8"), approvedPrd.version.body);
       assert.equal(createHash("sha256").update(downloaded).digest("hex"), entry.contentSha256);
       const synced = await agent("sync", "--task", task, "--run-id", next.run.id);
       assert.equal(synced.specificationCount, 1);
@@ -324,13 +327,13 @@ async function run() {
       const {
         items: [snapshot],
       } = JSON.parse(rawSnapshot);
-      assert.equal(snapshot.currentVersionId, publication.version.id);
-      assert.equal(snapshot.versions[0].body, publication.version.body);
+      assert.equal(snapshot.currentVersionId, approvedPrd.version.id);
+      assert.equal(snapshot.versions[0].body, approvedPrd.version.body);
       assert.equal(snapshot.versions.length, 1);
       assert.ok(!rawSnapshot.includes(newerPrd.version.id));
       assert.ok(!rawSnapshot.includes(draftMarker));
       console.log(
-        "Browser approval passed: question, specification feedback, version approval and approved-only snapshot.",
+        "Browser approval passed: question, change request, replacement approval and approved-only snapshot.",
       );
     }
     console.log(
