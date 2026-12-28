@@ -23,6 +23,8 @@ test("onboarding requires an isolated local test cluster with distinct roles", (
     { BRIDGE_TEST_DATABASE_URL: "postgres://admin@remote.invalid:5433/bridge_test" },
     { BRIDGE_TEST_DATABASE_URL: "postgres://admin@127.0.0.1:5433/bridge" },
     { BRIDGE_TEST_DATABASE_URL: "postgres://admin@127.0.0.1:5432/bridge_test" },
+    { BRIDGE_TEST_DATABASE_URL: "postgres://admin@127.0.0.1/bridge_test" },
+    { BRIDGE_TEST_RUNTIME_DATABASE_URL: "postgres://bridge_runtime@127.0.0.1:0/bridge_test" },
     { BRIDGE_TEST_DATABASE_URL: valid.BRIDGE_TEST_DATABASE_URL + "?host=remote.invalid" },
   ]) {
     assert.throws(() => onboardingTargets({ ...valid, ...override }));

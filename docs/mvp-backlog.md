@@ -750,6 +750,8 @@ Managed instruction version 4 makes conformance specific to the fresh-project ac
 
 The isolated PostgreSQL onboarding checks run `bridge conformance` against all four real specification types before simulated human acceptance and again after an API restart. A pass requires a matching back-link for each type and real pending or accepted blocking-question evidence; duplicate versions and cancelled questions cannot stand in for those records. This is repeatable transport and persistence evidence, not a new independent vendor run.
 
+Both onboarding modes launch the built API entrypoint, stop its process, and verify persistence through a new PID on the same loopback address. The test supplies only its isolated database targets and does not use an existing API process.
+
 ### BRG-065 — Distribute an immutable CLI release artifact
 
 - **Priority:** P1
