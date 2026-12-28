@@ -84,10 +84,11 @@ describe("createRuntimeForServer", () => {
 
   it("seeds through the explicit bootstrap store and serves through the runtime store", async () => {
     const seedRepository = {} as PostgresBridgeStore["repository"];
-    const runtimeRepository = {} as PostgresBridgeStore["repository"];
+    const checkHealth = vi.fn(async () => ({ backend: "postgresql" }));
+    const runtimeRepository = { checkHealth } as unknown as PostgresBridgeStore["repository"];
     const seedStore = store(seedRepository);
     const runtimeStore = store(runtimeRepository);
-    const createPostgresStoreMock = vi.fn().mockReturnValueOnce(seedStore).mockReturnValueOnce(runtimeStore);
+    const createPostgresStoreMock = vi.fn().mockReturnValueOnce(runtimeStore).mockReturnValueOnce(seedStore);
     const createPostgresStore =
       createPostgresStoreMock as unknown as RuntimeBootstrapDependencies["createPostgresStore"];
     const createRuntimeWithRepository = vi.fn(async () => runtime);
@@ -107,8 +108,10 @@ describe("createRuntimeForServer", () => {
     );
 
     expect(result).toEqual({ runtime, postgresStore: runtimeStore });
-    expect(createPostgresStoreMock).toHaveBeenNthCalledWith(1, seedUrl, {});
-    expect(createPostgresStoreMock).toHaveBeenNthCalledWith(2, runtimeUrl, {});
+    expect(createPostgresStoreMock).toHaveBeenNthCalledWith(1, runtimeUrl, {});
+    expect(createPostgresStoreMock).toHaveBeenNthCalledWith(2, seedUrl, {});
+    expect(checkHealth).toHaveBeenCalledOnce();
+    expect(checkHealth.mock.invocationCallOrder[0]).toBeLessThan(createPostgresStoreMock.mock.invocationCallOrder[1]!);
     expect(createRuntimeWithRepository).toHaveBeenNthCalledWith(
       1,
       seedRepository,
@@ -131,5 +134,58 @@ describe("createRuntimeForServer", () => {
     );
     expect(seedStore.close).toHaveBeenCalledOnce();
     expect(runtimeStore.close).not.toHaveBeenCalled();
+  });
+
+  it("does not open the seed store when the runtime role check fails", async () => {
+    const repository = {
+      checkHealth: vi.fn().mockRejectedValue(new Error("private database driver detail")),
+    } as unknown as PostgresBridgeStore["repository"];
+    const runtimeStore = store(repository);
+    const dependencies = {
+      createMemoryRuntime: vi.fn(),
+      createPostgresStore: vi.fn(() => runtimeStore),
+      createRuntimeWithRepository: vi.fn(),
+    };
+    await expect(
+      createRuntimeForServer(
+        {
+          databaseUrl: runtimeUrl,
+          devSeedDatabaseUrl: seedUrl,
+          oidcEnabled: false,
+          serviceOptions,
+        },
+        dependencies,
+      ),
+    ).rejects.toThrow(/^Local PostgreSQL runtime check failed before fixture seeding\./);
+    expect(dependencies.createPostgresStore).toHaveBeenCalledExactlyOnceWith(runtimeUrl, {});
+    expect(runtimeStore.close).toHaveBeenCalledOnce();
+    expect(dependencies.createRuntimeWithRepository).not.toHaveBeenCalled();
+  });
+
+  it("closes both stores after a seeding failure", async () => {
+    const runtimeStore = store({
+      checkHealth: vi.fn(async () => ({ backend: "postgresql" })),
+    } as unknown as PostgresBridgeStore["repository"]);
+    const seedStore = store({} as PostgresBridgeStore["repository"]);
+    const error = new Error("fixture seed failed");
+    const createRuntimeWithRepository = vi.fn().mockRejectedValue(error);
+    await expect(
+      createRuntimeForServer(
+        {
+          databaseUrl: runtimeUrl,
+          devSeedDatabaseUrl: seedUrl,
+          oidcEnabled: false,
+          serviceOptions,
+        },
+        {
+          createMemoryRuntime: vi.fn(),
+          createPostgresStore: vi.fn((url) => (url === runtimeUrl ? runtimeStore : seedStore)),
+          createRuntimeWithRepository,
+        },
+      ),
+    ).rejects.toBe(error);
+    expect(createRuntimeWithRepository).toHaveBeenCalledOnce();
+    expect(runtimeStore.close).toHaveBeenCalledOnce();
+    expect(seedStore.close).toHaveBeenCalledOnce();
   });
 });

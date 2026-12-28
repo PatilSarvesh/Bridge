@@ -84,8 +84,9 @@ export async function createRuntimeForServer(
     );
   }
 
-  if (!options.oidcEnabled && devSeedDatabaseUrl) {
-    const seedTarget = localFixtureTarget(devSeedDatabaseUrl, "BRIDGE_DEV_SEED_DATABASE_URL");
+  const localSeedUrl = options.oidcEnabled ? undefined : devSeedDatabaseUrl;
+  if (localSeedUrl) {
+    const seedTarget = localFixtureTarget(localSeedUrl, "BRIDGE_DEV_SEED_DATABASE_URL");
     const runtimeTarget = localFixtureTarget(databaseUrl, "DATABASE_URL");
     if (seedTarget.port !== runtimeTarget.port || seedTarget.database !== runtimeTarget.database) {
       throw new Error("The development seed and runtime connections must use the same local port and database.");
@@ -93,30 +94,41 @@ export async function createRuntimeForServer(
     if (seedTarget.role === runtimeTarget.role) {
       throw new Error("The development seed and runtime connections require different PostgreSQL roles.");
     }
-    const seedStore = dependencies.createPostgresStore(
-      devSeedDatabaseUrl,
-      options.serviceOptions.metrics ? { metrics: options.serviceOptions.metrics } : {},
-    );
-    try {
-      await dependencies.createRuntimeWithRepository(
-        seedStore.repository,
-        fixtureOptions(options.oidcEnabled, options.serviceOptions),
-      );
-    } finally {
-      await seedStore.close();
-    }
   }
 
-  const postgresStore = dependencies.createPostgresStore(
-    databaseUrl,
-    options.serviceOptions.metrics ? { metrics: options.serviceOptions.metrics } : {},
-  );
-  const runtime = await dependencies.createRuntimeWithRepository(postgresStore.repository, {
-    seedFixtures: false,
-    seedQuestion: false,
-    seedArtifact: false,
-    seedShowcase: false,
-    serviceOptions: options.serviceOptions,
-  });
-  return { runtime, postgresStore };
+  const storeOptions = options.serviceOptions.metrics ? { metrics: options.serviceOptions.metrics } : {};
+  const postgresStore = dependencies.createPostgresStore(databaseUrl, storeOptions);
+  try {
+    if (localSeedUrl) {
+      try {
+        await postgresStore.repository.checkHealth();
+      } catch {
+        throw new Error(
+          "Local PostgreSQL runtime check failed before fixture seeding. Verify that DATABASE_URL connects " +
+            "with a non-superuser NOBYPASSRLS role.",
+        );
+      }
+      const seedStore = dependencies.createPostgresStore(localSeedUrl, storeOptions);
+      try {
+        await dependencies.createRuntimeWithRepository(
+          seedStore.repository,
+          fixtureOptions(false, options.serviceOptions),
+        );
+      } finally {
+        await seedStore.close();
+      }
+    }
+
+    const runtime = await dependencies.createRuntimeWithRepository(postgresStore.repository, {
+      seedFixtures: false,
+      seedQuestion: false,
+      seedArtifact: false,
+      seedShowcase: false,
+      serviceOptions: options.serviceOptions,
+    });
+    return { runtime, postgresStore };
+  } catch (error) {
+    await postgresStore.close().catch(() => undefined);
+    throw error;
+  }
 }
