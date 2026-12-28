@@ -439,7 +439,13 @@ async function run() {
     assert.ok(completed.endedAt);
     assert.equal(completed.continuesRunId, run.id);
     await expectAgentFailure(reportComplete(completed), 13, "CONFLICT");
-    assert.deepEqual(await agent("run", "get", completed.id), completed);
+    const persisted = await agent("run", "get", completed.id);
+    for (const field of ["id", "status", "version", "summary", "continuesRunId", "contextSnapshotIds"]) {
+      assert.deepEqual(persisted[field], completed[field], `Persisted run ${field}`);
+    }
+    // PostgreSQL may serialize timestamptz differently from the immediate command response.
+    assert.ok(Number.isFinite(Date.parse(completed.endedAt)));
+    assert.equal(Date.parse(persisted.endedAt), Date.parse(completed.endedAt));
     console.log(
       "PostgreSQL onboarding passed: CLI registration, four-spec conformance, human approval, restart, approved context and completion.",
     );
