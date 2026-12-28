@@ -287,7 +287,7 @@ pnpm init
 pnpm add --save-dev /absolute/path/to/Bridge/dist/bridge-cli-0.1.0.tgz
 ```
 
-If you need this project to survive an API restart, run this preflight **before** registering it:
+If you need this project to survive an API restart, use `bridge init --require-postgres` (shown below). To check the API without registering anything, run:
 
 ```bash
 pnpm exec bridge doctor --api-only --require-postgres --api-url http://127.0.0.1:4000
@@ -297,12 +297,13 @@ The preflight reads only the public API readiness endpoint. It needs no login or
 with code `3` (`POSTGRES_REQUIRED`) if the API is ready but does not report PostgreSQL. If it
 reports `memory`, point the CLI at the durable API or restart the local API with the PostgreSQL
 settings above before continuing. In-memory records do not migrate when you switch backends.
-Skip this preflight only if you intend to use the in-memory demo.
+Initialization with `--require-postgres` runs the same check before writing anything. Omit the flag only for the in-memory demo. A dry run with the flag checks readiness but still writes nothing.
 
 ```bash
 pnpm exec bridge init \
   --name "Hospital Management System" \
   --client codex \
+  --require-postgres \
   --api-url http://127.0.0.1:4000
 
 # Preview the same registration and adapter changes without mutating anything

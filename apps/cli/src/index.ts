@@ -168,7 +168,7 @@ Usage:
   bridge service identity create --name <name> --type <agent|ci|integration> --scope <scope>[,<scope>...] [--role <role>] [--project <project-id[=role,...]>] [--all-projects] [--expires-at <ISO datetime>] [--api-url <url>]
   bridge service identity rotate <credential-id> --version <number> [--api-url <url>]
   bridge service identity revoke <credential-id> --version <number> [--api-url <url>]
-  bridge init [project-id] [--name <project-name>] [--client <client>] [--api-url <url>] [--mcp-url <url>] [--repository <name>] [--idempotency-key <key>] [--interactive] [--force] [--yes] [--dry-run]
+  bridge init [project-id] [--name <project-name>] [--client <client>] [--api-url <url>] [--mcp-url <url>] [--require-postgres] [--repository <name>] [--idempotency-key <key>] [--interactive] [--force] [--yes] [--dry-run]
   bridge install [--client <client>] [--dry-run]
   bridge repository list [project-id]
   bridge repository link [project-id] --provider <provider> --owner <owner> --name <name> --url <http(s)-url> [--idempotency-key <key>]
@@ -202,6 +202,7 @@ Output:
 
 Configuration:
   bridge init --name <name> registers a project and activates repository instructions for the selected client.
+  Add --require-postgres to check durable storage before any registration or repository write.
   bridge init --interactive lists projects visible to the current principal and asks which one to use.
   With --mcp-url, Codex and Claude Code also receive project-scoped MCP configuration without credentials; omit it for the instruction/CLI-only path.
   When existing Bridge-owned files would change, an interactive run shows the planned changes and asks for confirmation; use --yes only for an explicitly approved noninteractive update.
@@ -2208,12 +2209,18 @@ async function initializeRepository(args: readonly string[], runtime: CliRuntime
     requestedMcpUrl ?? existingConfig?.mcpUrl,
     requestedMcpUrl ? "--mcp-url" : ".bridge/project.yaml mcp_url",
   );
-  const apiUrl = (
+  const apiUrl = optionalHttpUrl(
     optionValue(args, "--api-url") ??
-    runtime.environment.BRIDGE_API_URL ??
-    existingConfig?.apiUrl ??
-    "http://127.0.0.1:4000"
-  ).replace(/\/$/, "");
+      runtime.environment.BRIDGE_API_URL ??
+      existingConfig?.apiUrl ??
+      "http://127.0.0.1:4000",
+    "Bridge API URL",
+  );
+  if (!apiUrl) throw new CliError("INVALID_URL", "Bridge API URL is empty.", cliExitCodes.usage);
+  const connection = { apiUrl, principalId: initializationPrincipal(args, runtime) };
+  if (args.includes("--require-postgres")) {
+    requirePostgres(await probeReadyRepository(connection, runtime));
+  }
   if (!projectId && !projectName && interactive) {
     projectId = (await selectAuthorizedProject(repository, apiUrl, args, runtime)).id;
   }
@@ -2251,24 +2258,16 @@ async function initializeRepository(args: readonly string[], runtime: CliRuntime
   }
   let registrationDisposition: string | undefined;
   if (!projectId && projectName && !dryRun) {
-    const registration = await bridgeFetch(
-      "/v1/projects",
-      {
-        apiUrl,
-        principalId: initializationPrincipal(args, runtime),
-      },
-      runtime,
-      {
-        method: "POST",
-        body: JSON.stringify({
-          idempotencyKey:
-            optionValue(args, "--idempotency-key") ??
-            `project-${createHash("sha256").update(`${repository}:${projectName}`).digest("hex").slice(0, 32)}`,
-          name: projectName,
-          decisionOwnerIds: [],
-        }),
-      },
-    );
+    const registration = await bridgeFetch("/v1/projects", connection, runtime, {
+      method: "POST",
+      body: JSON.stringify({
+        idempotencyKey:
+          optionValue(args, "--idempotency-key") ??
+          `project-${createHash("sha256").update(`${repository}:${projectName}`).digest("hex").slice(0, 32)}`,
+        name: projectName,
+        decisionOwnerIds: [],
+      }),
+    });
     const registrationRecord = asRecord(registration);
     const projectRecord = asRecord(registrationRecord?.project);
     if (!projectRecord?.id) {
@@ -2743,6 +2742,42 @@ function readyRepository(health: unknown): "memory" | "postgresql" | "unknown" {
   return repository.backend === "memory" || repository.backend === "postgresql" ? repository.backend : "unknown";
 }
 
+async function probeReadyRepository(connection: ConnectionOptions, runtime: CliRuntime) {
+  try {
+    const health = await bridgeFetch(
+      "/health/ready",
+      connection,
+      runtime,
+      { redirect: "error", signal: AbortSignal.timeout(5_000) },
+      false,
+    );
+    return readyRepository(health);
+  } catch (error) {
+    const httpStatus = error instanceof CliError ? error.details?.status : undefined;
+    if (typeof httpStatus !== "number") throw error;
+    throw new CliError(
+      "API_NOT_READY",
+      httpStatus === 503
+        ? "Bridge API readiness returned 503. Verify the repository is available and check the API logs."
+        : `Bridge API readiness returned HTTP ${httpStatus}. Verify the API URL and /health/ready endpoint.`,
+      cliExitCodes.connection,
+      { status: httpStatus },
+    );
+  }
+}
+
+function requirePostgres(repositoryBackend: Awaited<ReturnType<typeof probeReadyRepository>>): void {
+  if (repositoryBackend === "postgresql") return;
+  throw new CliError(
+    "POSTGRES_REQUIRED",
+    repositoryBackend === "memory"
+      ? "Bridge is using in-memory storage. Start the API with its PostgreSQL configuration and retry before registering a durable project."
+      : "Bridge did not report a PostgreSQL backend. Verify the API URL and storage configuration before continuing.",
+    cliExitCodes.configuration,
+    { repositoryBackend },
+  );
+}
+
 async function runDoctor(
   args: readonly string[],
   config: ProjectConfig | undefined,
@@ -2753,29 +2788,13 @@ async function runDoctor(
   let health: unknown = null;
   let repositoryBackend: ReturnType<typeof readyRepository> | null = null;
   try {
-    const readiness = await bridgeFetch(
-      "/health/ready",
-      connection,
-      runtime,
-      { redirect: "error", signal: AbortSignal.timeout(5_000) },
-      false,
-    );
-    repositoryBackend = readyRepository(readiness);
+    repositoryBackend = await probeReadyRepository(connection, runtime);
     health = {
       service: "bridge-api",
       status: "ready",
       checks: [{ name: "repository", status: "ready", backend: repositoryBackend }],
     };
-    if (args.includes("--require-postgres") && repositoryBackend !== "postgresql") {
-      throw new CliError(
-        "POSTGRES_REQUIRED",
-        repositoryBackend === "memory"
-          ? "Bridge is using in-memory storage. Start the API with its PostgreSQL configuration and retry before registering a durable project."
-          : "Bridge did not report a PostgreSQL backend. Verify the API URL and storage configuration before continuing.",
-        cliExitCodes.configuration,
-        { repositoryBackend },
-      );
-    }
+    if (args.includes("--require-postgres")) requirePostgres(repositoryBackend);
     checks.push({
       name: "api",
       status: "pass",
@@ -2785,22 +2804,10 @@ async function runDoctor(
           : `Bridge API and repository ready at ${connection.apiUrl}.`,
     });
   } catch (error) {
-    const httpStatus = error instanceof CliError ? error.details?.status : undefined;
-    const failure =
-      typeof httpStatus === "number"
-        ? new CliError(
-            "API_NOT_READY",
-            httpStatus === 503
-              ? "Bridge API readiness returned 503. Verify the repository is available and check the API logs."
-              : `Bridge API readiness returned HTTP ${httpStatus}. Verify the API URL and /health/ready endpoint.`,
-            cliExitCodes.connection,
-            { status: httpStatus },
-          )
-        : error;
     checks.push({
       name: "api",
       status: "fail",
-      detail: failure instanceof CliError ? failure.message : "Bridge API health check failed.",
+      detail: error instanceof CliError ? error.message : "Bridge API health check failed.",
     });
     output(runtime, {
       ok: false,
@@ -2810,7 +2817,7 @@ async function runDoctor(
       health,
       checks,
     });
-    throw failure;
+    throw error;
   }
 
   if (args.includes("--api-only")) {

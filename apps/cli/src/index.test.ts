@@ -555,6 +555,60 @@ describe("Bridge CLI fallback adapter", () => {
     });
   });
 
+  it.each(["register", "link", "preview"])("refuses to %s a durable project against the demo API", async (mode) => {
+    const cwd = await mkdtemp(join(tmpdir(), "bridge-cli-block-memory-init-"));
+    const stderr: string[] = [];
+    const paths: string[] = [];
+    const original = "# Repository instructions\n\nKeep this content.\n";
+    await writeFile(join(cwd, "AGENTS.md"), original);
+    const target = mode === "link" ? ["prj_payments"] : ["--name", "Expense Tracker"];
+    const preview = mode === "preview" ? ["--dry-run"] : [];
+    expect(
+      await runCli(["init", ...target, ...preview, "--require-postgres"], {
+        cwd,
+        environment: {},
+        fetch: async (input) => {
+          paths.push(new URL(String(input)).pathname);
+          return Response.json({
+            service: "bridge-api",
+            status: "ready",
+            checks: [{ name: "repository", status: "ready", backend: "memory" }],
+          });
+        },
+        stderr: (text) => stderr.push(text),
+      }),
+    ).toBe(cliExitCodes.configuration);
+    expect(paths).toEqual(["/health/ready"]);
+    expect(JSON.parse(stderr.at(-1) ?? "{}")).toMatchObject({ code: "POSTGRES_REQUIRED" });
+    await expect(readFile(join(cwd, ".bridge", "project.yaml"), "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await readFile(join(cwd, "AGENTS.md"), "utf8")).toBe(original);
+  });
+
+  it("initializes durable projects only after the PostgreSQL readiness check", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "bridge-cli-postgres-init-"));
+    const state: MockState = { question: {}, artifacts: [], assumptions: [], projects: [] };
+    const runtime: Partial<CliRuntime> = { cwd, environment: {}, fetch: mockBridge(state), stdout: () => undefined };
+    const command = [
+      "init",
+      "--name",
+      "Hospital Management System",
+      "--require-postgres",
+      "--api-url",
+      "http://bridge.test",
+    ];
+    expect(await runCli([...command, "--dry-run"], runtime)).toBe(cliExitCodes.success);
+    expect(state.requestedPaths).toEqual(["/health/ready"]);
+    expect(state.projects).toEqual([]);
+    await expect(readFile(join(cwd, ".bridge", "project.yaml"), "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+
+    state.requestedPaths = [];
+    expect(await runCli(command, runtime)).toBe(cliExitCodes.success);
+    expect(state.requestedPaths?.[0]).toBe("/health/ready");
+    expect(state.requestedPaths).toContain("/v1/projects");
+    expect(state.projects).toHaveLength(1);
+    expect(await readFile(join(cwd, ".bridge", "project.yaml"), "utf8")).toContain('project_id: "prj_hospital"');
+  });
+
   it.each(["memory", "legacy-backend", undefined])("requires explicit PostgreSQL evidence (%s)", async (backend) => {
     const cwd = await mkdtemp(join(tmpdir(), "bridge-cli-backend-"));
     const stdout: string[] = [];
