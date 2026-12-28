@@ -12,6 +12,8 @@ Bridge can be installed without MCP and without publishing to npm. The current r
 
 Tagging and publishing are deliberate maintainer actions. The workflow does not publish to npm, create user accounts, configure authentication, or perform organization onboarding.
 
+On pull requests, CI takes the tarball produced by `pnpm check`, installs it offline under a temporary prefix, and uses the installed `bridge` to drive the [isolated PostgreSQL onboarding and Chrome flows](runbooks/pilot-readiness.md#postgresql-onboarding-check). No GitHub Release or registry publishing is needed for these tests.
+
 ## Install from a GitHub Release
 
 Install a specific immutable release globally:
