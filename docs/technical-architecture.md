@@ -1278,6 +1278,7 @@ Use local PostgreSQL for current validation. AWS services and deployment are def
 6. Agent publishes a specification and human approves it.
 7. Agent attempts self-approval and receives a deterministic denial.
 8. A packaged CLI initializes a fresh repository, registers a distinct project, installs client-recognized instructions, and the project appears in the UI with its questions and specifications.
+9. The isolated PostgreSQL onboarding workflow checks `bridge conformance` before human acceptance and after API restart. Conformance uses the authorized REST read model to verify a version back-link per required specification type and pending or accepted human-decision evidence, not just aggregate counts or the run status.
 
 ### 25.5 Security tests
 

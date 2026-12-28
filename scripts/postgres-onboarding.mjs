@@ -161,19 +161,57 @@ async function run() {
     assert.equal((await accept("agt_codex")).status, 403);
     const context = (runId) => agent("context", "--task", task, "--component", "storage", "--run-id", runId);
     assert.equal((await context(run.id)).items.length, 0);
+    const documents = [
+      ["prd", "Expense storage requirements", "Record expenses and keep them available for later review."],
+      ["adr", "Expense storage decision", "Compare browser storage with hosted accounts before implementation."],
+      ["api_contract", "Expense data contract", "Represent each expense with a positive amount and category."],
+      [
+        "test_plan",
+        "Expense storage test plan",
+        "Check that a saved expense is still present after reopening the app.",
+      ],
+    ];
+    const publications = new Map();
+    for (const [type, title, body] of documents) {
+      const file = `${type}.md`;
+      await writeFile(join(cwd, file), `# ${title}\n\n${body}\n`);
+      const publication = await agent(
+        "spec",
+        "publish",
+        "--file",
+        file,
+        "--title",
+        title,
+        "--type",
+        type,
+        "--reviewers",
+        owner,
+        "--run-id",
+        run.id,
+        "--component",
+        "storage",
+      );
+      publications.set(type, publication);
+    }
+    const conformance = () => agent("conformance", "--task", task, "--run-id", run.id);
+    const before = await conformance();
+    assert.equal(before.ok, true);
+    assert.equal(before.runStatus, "waiting_for_human");
+    assert.deepEqual(before.routedQuestionIds, [questionId]);
+    assert.deepEqual(before.linkedSpecificationTypes, ["adr", "api_contract", "prd", "test_plan"]);
+
     let decision;
-    let publication;
+    const publication = publications.get("prd");
     if (browserMode) {
       const { reviewInBrowser } = await import("./browser-approval.mjs");
-      ({ decision, publication } = await reviewInBrowser({
+      decision = await reviewInBrowser({
         projectId: project.projectId,
         questionId,
         owner,
-        runId: run.id,
-        cwd,
+        publication,
         agent,
         apiUrl: api.url,
-      }));
+      });
     } else {
       const response = await accept(owner);
       assert.equal(response.status, 201);
@@ -187,6 +225,7 @@ async function run() {
     await api.close();
     api = undefined;
     api = await startApi(targets, port);
+    assert.equal((await conformance()).ok, true);
     assert.equal((await agent("wait", questionId, "--timeout", "2")).decisionId, decision.id);
     const continuation = await handoff();
     assert.equal(continuation.canContinue, true);
@@ -198,7 +237,7 @@ async function run() {
     const approved = items.find((item) => item.id === decision.id);
     assert.equal(approved?.authority, "approved");
     assert.equal(approved.title, decision.answer);
-    if (publication) {
+    if (browserMode) {
       assert.ok(
         items.some(
           (item) => item.type === "artifact" && item.id === publication.version.id && item.authority === "approved",
@@ -215,7 +254,7 @@ async function run() {
       console.log("Browser approval passed: question, specification feedback, version approval and CLI retrieval.");
     }
     console.log(
-      "PostgreSQL onboarding passed: CLI registration, blocking question, human approval, restart and approved context.",
+      "PostgreSQL onboarding passed: CLI registration, four-spec conformance, human approval, restart and approved context.",
     );
   } finally {
     try {

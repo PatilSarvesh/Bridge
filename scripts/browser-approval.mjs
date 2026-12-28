@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -45,7 +44,7 @@ async function startDashboard() {
   }
 }
 
-export async function reviewInBrowser({ projectId, questionId, owner, runId, cwd, agent, apiUrl }) {
+export async function reviewInBrowser({ projectId, questionId, owner, publication, agent, apiUrl }) {
   const dashboard = await startDashboard();
   let browser;
   try {
@@ -94,26 +93,7 @@ export async function reviewInBrowser({ projectId, questionId, owner, runId, cwd
     const decision = await submit("Accept selected answer", `/v1/questions/${questionId}/accept`);
     await page.getByText("Decision accepted.", { exact: true }).waitFor();
 
-    const title = "Expense storage requirements";
-    await writeFile(join(cwd, "storage.md"), "# Storage policy\n\nStore entries in this browser only.\n");
-    const publication = await agent(
-      "spec",
-      "publish",
-      "--file",
-      "storage.md",
-      "--title",
-      title,
-      "--type",
-      "prd",
-      "--reviewers",
-      owner,
-      "--run-id",
-      runId,
-      "--decisions",
-      decision.id,
-      "--component",
-      "storage",
-    );
+    const { title } = publication.artifact;
     const path = `/v1/artifact-versions/${publication.version.id}`;
     await page.goto(
       dashboard.url +
@@ -141,7 +121,7 @@ export async function reviewInBrowser({ projectId, questionId, owner, runId, cwd
     assert.equal(saved.approvedVersionId, publication.version.id);
     assert.ok(saved.versions[0].reviews.some((review) => review.body === comment && review.reviewerId === owner));
     assert.deepEqual(errors, []);
-    return { decision, publication };
+    return decision;
   } finally {
     try {
       await browser?.close();
