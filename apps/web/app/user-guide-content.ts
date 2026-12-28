@@ -77,9 +77,9 @@ export const guideSteps: readonly GuideStep[] = [
     eyebrow: "Verify the handoff",
     title: "Check the observable run evidence",
     description:
-      "After the agent has created its run, context snapshot, question, and specifications, run conformance from the same project environment. It reports missing evidence instead of guessing that the workflow completed.",
+      "For a fresh-project acceptance test that genuinely needs a human decision and all four greenfield specifications, use conformance to verify the records. For routine work, check the run directly; don't create a blocker just to pass the test.",
     codeLabel: "Project repository",
-    code: 'pnpm exec bridge conformance --task "Build a small feature for this project."',
+    code: 'pnpm exec bridge conformance --task "Build a Hospital Management System." --run-id <run-id>',
   },
 ];
 

@@ -741,6 +741,8 @@ Acceptance evidence:
 
 CLI run registration defaults its client label from the installed adapter. Conformance selects by that label by default and accepts an explicit `--client` for deliberate cross-client checks. This prevents an unintended client match but does not attest to a vendor or close the independent Claude Code evidence gap.
 
+Managed instruction version 4 makes conformance specific to the fresh-project acceptance exercise. Routine tasks still use Bridge for actual shared decisions and specs, without creating synthetic blockers to satisfy a check. Existing v3 adapters can be refreshed with `bridge install`.
+
 The isolated PostgreSQL onboarding checks run `bridge conformance` against all four real specification types before simulated human acceptance and again after an API restart. A pass requires a matching back-link for each type and real pending or accepted blocking-question evidence; duplicate versions and cancelled questions cannot stand in for those records. This is repeatable transport and persistence evidence, not a new independent vendor run.
 
 ### BRG-065 — Distribute an immutable CLI release artifact
