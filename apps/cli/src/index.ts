@@ -3556,7 +3556,8 @@ async function executeCli(args: readonly string[], runtime: CliRuntime): Promise
         const filename = `${slug(String(artifact.type))}-${slug(String(artifact.title))}-${slug(artifactId)}.md`;
         const path = resolve(outputDirectory, filename);
         const body = String(version.body ?? "");
-        await writeAtomic(path, body.endsWith("\n") ? body : `${body}\n`);
+        // The manifest identifies the exact approved UTF-8 bytes, not a formatted copy.
+        await writeAtomic(path, body);
         manifestEntries.push({
           artifactId,
           versionId,

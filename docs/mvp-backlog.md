@@ -856,6 +856,8 @@ Acceptance criteria:
 
 CLI snapshots retain only the current approved version and its provenance. A newer unapproved revision and review history remain on the authorized canonical surfaces. Previously written snapshots require a refresh.
 
+CLI `spec pull` preserves the exact approved Markdown bytes so the existing manifest checksum verifies the delivered file. Previously downloaded files that had a final newline added by the CLI require a fresh pull.
+
 ### BRG-083 — Display artifact version diff
 
 - **Priority:** P1
