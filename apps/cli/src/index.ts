@@ -1930,7 +1930,7 @@ async function writeAtomic(path: string, content: string): Promise<void> {
   await rename(temporaryPath, path);
 }
 
-const bridgeAgentInstructionsMarker = "<!-- bridge:agent-instructions:v3 -->";
+const bridgeAgentInstructionsMarker = "<!-- bridge:agent-instructions:v4 -->";
 
 function generatedInstructions(): string {
   return `# Bridge agent instructions
@@ -1954,7 +1954,7 @@ Connection recovery: installing the CLI does not start the Bridge service. If a 
 9. Do not continue protected or blocking work until \`bridge wait <question-id>\` returns an accepted answer.
 10. Resolve the durable handoff with \`bridge run continue <run-id> --resume-key <key>\`; start a later run using \`--continues\` and \`--resume-key\`.
 11. Cite Bridge decision and assumption IDs in implementation summaries and specifications.
-12. After routing questions and publishing the required specifications, run \`bridge conformance --task "<current task>" --run-id <run-id>\` and fix every failed observable check.
+12. For a fresh-project acceptance exercise that actually requires a blocking human decision and all four greenfield specifications, run \`bridge conformance --task "<current task>" --run-id <run-id>\` after routing the question and publishing the drafts. Report missing evidence. Do not invent a question, fabricate records, or broaden routine work just to pass this exercise.
 13. Before claiming completion, verify required specifications were published and report the run using \`bridge run report <run-id> --status completed --version <version> --summary "<outcome>"\`.
 14. When this agent cannot access Bridge, ask an approved operator or CI process to run \`bridge sync --task "<current task>"\` (adding \`--run-id <run-id>\` only when a run already exists) and \`bridge spec pull\`; read the refreshed repository snapshots only after that process confirms success.
 15. Use \`bridge spec pull\` directly only when this process has Bridge access; otherwise use the operator/CI path in step 14. It materializes only human-approved specification versions.

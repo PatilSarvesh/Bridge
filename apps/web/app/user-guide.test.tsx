@@ -9,6 +9,7 @@ describe("user guide content", () => {
     expect(guideSteps[2]?.code).toContain("bridge init");
     expect(guideSteps[2]?.note).toContain("--require-postgres");
     expect(guideSteps[5]?.code).toContain("bridge conformance");
+    expect(guideSteps[5]?.description).toContain("For routine work, check the run directly");
     expect(guideModes.map((mode) => mode.label)).toEqual(["CLI + REST", "MCP", "Durable PostgreSQL"]);
   });
 

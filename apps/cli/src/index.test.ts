@@ -447,7 +447,7 @@ describe("Bridge CLI fallback adapter", () => {
       "./node_modules/.bin/bridge",
     );
     expect(await readFile(join(cwd, ".bridge", "agent-instructions.md"), "utf8")).toContain(
-      "bridge:agent-instructions:v3",
+      "bridge:agent-instructions:v4",
     );
     expect(await readFile(join(cwd, ".bridge", "agent-instructions.md"), "utf8")).toContain(
       "Request local-network permission and retry the exact command once",
@@ -668,9 +668,14 @@ describe("Bridge CLI fallback adapter", () => {
       stderr: () => undefined,
     };
     await runCli(["init", "prj_payments", "--api-url", "http://bridge.test"], runtime);
+    const generated = await readFile(join(cwd, ".bridge", "agent-instructions.md"), "utf8");
+    await writeFile(
+      join(cwd, "AGENTS.md"),
+      `# Keep this instruction\n\n${await readFile(join(cwd, "AGENTS.md"), "utf8")}`,
+    );
     await writeFile(
       join(cwd, ".bridge", "agent-instructions.md"),
-      "# Old Bridge instructions\n\nRun bridge run start and bridge sync.\n",
+      generated.replace("bridge:agent-instructions:v4", "bridge:agent-instructions:v3"),
       "utf8",
     );
 
@@ -679,9 +684,13 @@ describe("Bridge CLI fallback adapter", () => {
     expect(stdout.at(-1)).toContain("bridge install");
 
     expect(await runCli(["install"], runtime)).toBe(cliExitCodes.success);
-    expect(await readFile(join(cwd, ".bridge", "agent-instructions.md"), "utf8")).toContain(
-      "bridge:agent-instructions:v3",
-    );
+    const refreshed = await readFile(join(cwd, ".bridge", "agent-instructions.md"), "utf8");
+    expect(refreshed).toContain("bridge:agent-instructions:v4");
+    expect(refreshed).toContain("For a fresh-project acceptance exercise");
+    expect(refreshed).toContain("Do not invent a question");
+    const native = await readFile(join(cwd, "AGENTS.md"), "utf8");
+    expect(native).toContain("# Keep this instruction");
+    expect(native.match(/bridge:instructions:start/g)).toHaveLength(1);
   });
 
   it("previews fresh-project registration and adapter files without mutating state", async () => {
