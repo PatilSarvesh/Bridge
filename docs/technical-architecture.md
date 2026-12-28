@@ -1189,7 +1189,7 @@ Suggested starting budgets:
 | MCP read tool | 15 seconds |
 | MCP write tool | 20 seconds |
 | External integration call | 10 seconds per attempt |
-| CLI wait | User-configurable and bounded; default 60 seconds |
+| CLI wait | User-configurable elapsed-time budget including requests; default 60 seconds. A zero timeout checks once, bounded at five seconds. |
 
 These are implementation defaults, not product SLAs, and must be tuned from pilot telemetry.
 

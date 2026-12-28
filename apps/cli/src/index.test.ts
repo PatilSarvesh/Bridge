@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { cliExitCodes, isCliEntrypoint, runCli, type CliRuntime } from "./index.js";
 
@@ -1885,6 +1885,61 @@ describe("Bridge CLI fallback adapter", () => {
 
     expect(exitCode).toBe(cliExitCodes.pending);
     expect(JSON.parse(stderr[0] ?? "{}")).toMatchObject({ code: "QUESTION_PENDING", exitCode: 10 });
+  });
+
+  it("includes slow API responses in the wait budget and aborts the request on timeout", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "bridge-cli-wait-timeout-"));
+    const stderr: string[] = [];
+    let signal: AbortSignal | null | undefined;
+    const state: MockState = { question: {}, artifacts: [], assumptions: [] };
+    await expect(
+      runCli(["wait", "qst_cli_1", "--timeout", "0.05"], {
+        cwd,
+        environment: {},
+        stderr: (text) => stderr.push(text),
+        fetch: async (input, init) => {
+          if (!String(input).endsWith("/questions/qst_cli_1")) return mockBridge(state)(input, init);
+          signal = init?.signal;
+          return new Promise<Response>(() => undefined);
+        },
+      }),
+    ).resolves.toBe(cliExitCodes.connection);
+    expect(signal?.aborted).toBe(true);
+    expect(JSON.parse(stderr.at(-1) ?? "{}")).toMatchObject({ code: "WAIT_REQUEST_TIMEOUT", exitCode: 4 });
+  });
+
+  it("counts response latency before sleeping and does not make an extra poll after the deadline", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "bridge-cli-wait-deadline-"));
+    const stderr: string[] = [];
+    const sleep = vi.fn(async (ms: number) => {
+      monotonicNow += ms;
+    });
+    const state: MockState = { question: { id: "qst_cli_1", status: "open" }, artifacts: [], assumptions: [] };
+    let monotonicNow = 0;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => monotonicNow);
+    try {
+      expect(
+        await runCli(["wait", "qst_cli_1", "--timeout", "1", "--interval", "5"], {
+          cwd,
+          environment: {},
+          stderr: (text) => stderr.push(text),
+          sleep,
+          fetch: async (input, init) => {
+            const response = await mockBridge(state)(input, init);
+            if (String(input).endsWith("/questions/qst_cli_1")) monotonicNow += 800;
+            return response;
+          },
+        }),
+      ).toBe(cliExitCodes.pending);
+      expect(sleep).toHaveBeenCalledExactlyOnceWith(200);
+      expect(state.requestedPaths?.filter((path) => path === "/v1/questions/qst_cli_1")).toHaveLength(1);
+      expect(JSON.parse(stderr.at(-1) ?? "{}")).toMatchObject({
+        code: "QUESTION_PENDING",
+        details: { waitedSeconds: 1 },
+      });
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it("uses a secret-manager service token for noninteractive OIDC CI reads", async () => {
