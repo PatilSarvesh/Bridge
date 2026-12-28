@@ -45,7 +45,7 @@ async function startDashboard() {
   }
 }
 
-export async function reviewInBrowser({ projectId, questionId, owner, publication, agent, apiUrl }) {
+export async function reviewInBrowser({ projectId, questionId, owner, publication, publishRevision, agent, apiUrl }) {
   const dashboard = await startDashboard();
   let browser;
   try {
@@ -102,35 +102,72 @@ export async function reviewInBrowser({ projectId, questionId, owner, publicatio
     const decision = await submit("Accept selected answer", `/v1/questions/${questionId}/accept`);
     await page.getByText("Decision accepted.", { exact: true }).waitFor();
 
-    const { title } = publication.artifact;
-    const path = `/v1/artifact-versions/${publication.version.id}`;
-    await page.goto(
-      dashboard.url +
-        "/?" +
-        new URLSearchParams({
-          projectId,
-          artifactId: publication.artifact.id,
-          view: "specifications",
-        }),
-    );
-    await page.getByRole("heading", { name: title }).waitFor();
-    await page.locator("summary").filter({ hasText: "Review feedback" }).click();
+    const artifactId = publication.artifact.id;
+    const getSpecification = () => agent("spec", "get", artifactId);
+    const versionPath = ({ version }) => `/v1/artifact-versions/${version.id}`;
+    const specUrl = dashboard.url + "/?" + new URLSearchParams({ projectId, artifactId, view: "specifications" });
+    async function openSpecification() {
+      await page.goto(specUrl);
+      await page.getByRole("heading", { name: publication.artifact.title }).waitFor();
+    }
+    const openFeedback = () => page.locator("summary").filter({ hasText: "Review feedback" }).click();
+    const rationale = "Confirmed the browser-only constraint for this version.";
+    const approve = async (target) => {
+      const label = `Record approval for version ${target.version.version}`;
+      await enterRationale("Required approval rationale", label, rationale);
+      await submit(label, versionPath(target) + "/approve");
+      await page.getByText(`Specification approved by ${owner}.`, { exact: true }).waitFor();
+    };
+    async function tryApprove(target, principal, status) {
+      const response = await fetch(apiUrl + versionPath(target) + "/approve", {
+        method: "POST",
+        redirect: "error",
+        signal: AbortSignal.timeout(5_000),
+        headers: { "content-type": "application/json", "x-bridge-principal-id": principal },
+        body: JSON.stringify({ rationale }),
+      });
+      assert.equal(response.status, status);
+    }
+
+    await openSpecification();
+    await openFeedback();
     const comment = "The storage boundary matches the accepted decision.";
     await page.getByLabel("Feedback", { exact: true }).fill(comment);
-    await submit("Post review comment", path + "/reviews");
+    await submit("Post review comment", versionPath(publication) + "/reviews");
     assert.equal((await agent("spec", "pull")).count, 0);
-    await enterRationale(
-      "Required approval rationale",
-      "Record approval for version 1",
-      "Confirmed the browser-only constraint for this version.",
-    );
-    await submit("Record approval for version 1", path + "/approve");
-    await page.getByText(`Specification approved by ${owner}.`, { exact: true }).waitFor();
-    const saved = await agent("spec", "get", publication.artifact.id);
+    await approve(publication);
+    const saved = await getSpecification();
     assert.equal(saved.approvedVersionId, publication.version.id);
     assert.ok(saved.versions[0].reviews.some((review) => review.body === comment && review.reviewerId === owner));
+
+    const rejected = await publishRevision("Allow hosted accounts as a fallback for local storage.");
+    await openSpecification();
+    await openFeedback();
+    await page.getByLabel("Review action").selectOption("changes_requested");
+    await page.getByLabel("Feedback", { exact: true }).fill("Keep the accepted browser-only storage boundary.");
+    await submit("Request changes", versionPath(rejected) + "/reviews");
+    await page.getByText("Changes requested.", { exact: true }).waitFor();
+    assert.equal(await page.getByRole("button", { name: "Record approval for version 2", exact: true }).count(), 0);
+    await tryApprove(rejected, owner, 409);
+    assert.equal((await getSpecification()).approvedVersionId, publication.version.id);
+
+    const replacement = await publishRevision(
+      "Keep expenses on this device. Offline access must not require an account.",
+    );
+    await tryApprove(replacement, "agt_codex", 403);
+    assert.equal((await getSpecification()).approvedVersionId, publication.version.id);
+    await openSpecification();
+    await approve(replacement);
+    const replaced = await getSpecification();
+    assert.equal(replaced.approvedVersionId, replacement.version.id);
+    assert.equal(replaced.versions.find((version) => version.id === publication.version.id)?.status, "superseded");
+    assert.ok(
+      replaced.versions
+        .find((version) => version.id === rejected.version.id)
+        ?.reviews.some((review) => review.status === "changes_requested" && review.reviewerId === owner),
+    );
     assert.deepEqual(errors, []);
-    return decision;
+    return { decision, replacement };
   } finally {
     try {
       await browser?.close();
