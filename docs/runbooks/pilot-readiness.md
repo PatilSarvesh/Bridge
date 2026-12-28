@@ -43,6 +43,11 @@ its administrator can see that project but not the pilot's decisions, questions,
 runs, and that cross-organization approval attempts return masked not-found errors. This evidence
 uses development identities and does not satisfy the live tenant/security review.
 
+Both workflows try to report completion while the question is still open and verify Bridge rejects
+it. After human acceptance and the API restart, the CLI links a continuation, retrieves approved
+context, retries a stale-version conflict with a fresh read, and records the terminal outcome. A
+second transition on that terminal run is denied.
+
 ### Dashboard approval check
 
 Use the same disposable cluster, test URLs and build as above. Install Google Chrome. Build with `NEXT_PUBLIC_BRIDGE_API_URL` unset or set to `http://127.0.0.1:4000` (Next.js embeds this at build time), then run:
