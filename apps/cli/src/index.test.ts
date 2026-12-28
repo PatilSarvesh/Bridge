@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -1630,6 +1631,46 @@ describe("Bridge CLI fallback adapter", () => {
       }),
     ]);
     expect(snapshot).not.toMatch(/_ONLY_TEXT|av_draft|art_without_approval/);
+  });
+
+  it.each([
+    ["without a final newline", "# Retry policy\n\nRetry transient failures with bounded backoff."],
+    ["with its original line endings", "# Retry policy\r\n\r\nUse a bounded backoff — never retry forever.\r\n"],
+  ])("pulls byte-exact approved Markdown %s", async (_description, body) => {
+    const cwd = await mkdtemp(join(tmpdir(), "bridge-cli-spec-exact-"));
+    const file = ".bridge/specs/adr-retry-policy-art-retry.md";
+    const contentSha256 = createHash("sha256").update(body).digest("hex");
+    const state: MockState = {
+      question: {},
+      assumptions: [],
+      artifacts: [
+        {
+          id: "art_retry",
+          title: "Retry policy",
+          type: "adr",
+          approvedVersionId: "av_approved",
+          versions: [{ id: "av_approved", status: "approved", version: 1, body, contentSha256 }],
+        },
+      ],
+    };
+    expect(
+      await runCli(["spec", "pull", "prj_payments", "--api-url", "http://bridge.test"], {
+        cwd,
+        environment: {},
+        fetch: mockBridge(state),
+        stdout: () => undefined,
+      }),
+    ).toBe(cliExitCodes.success);
+    const bytes = await readFile(join(cwd, file));
+    expect(bytes.equals(Buffer.from(body))).toBe(true);
+    const manifest = JSON.parse(await readFile(join(cwd, ".bridge", "specs", "manifest.json"), "utf8"));
+    expect(manifest.items).toEqual([
+      expect.objectContaining({
+        file,
+        versionId: "av_approved",
+        contentSha256: createHash("sha256").update(bytes).digest("hex"),
+      }),
+    ]);
   });
 
   it("publishes Markdown and pulls only its approved immutable version", async () => {

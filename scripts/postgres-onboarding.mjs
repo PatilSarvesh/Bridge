@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -276,7 +276,9 @@ async function run() {
       assert.equal(entry.versionId, publication.version.id);
       assert.equal(entry.approvedById, owner);
       assert.equal(entry.contentSha256, publication.version.contentSha256);
-      assert.equal(await readFile(join(cwd, entry.file), "utf8"), publication.version.body + "\n");
+      const downloaded = await readFile(join(cwd, entry.file));
+      assert.equal(downloaded.toString("utf8"), publication.version.body);
+      assert.equal(createHash("sha256").update(downloaded).digest("hex"), entry.contentSha256);
       const synced = await agent("sync", "--task", task, "--run-id", next.run.id);
       assert.equal(synced.specificationCount, 1);
       const rawSnapshot = await readFile(join(cwd, ".bridge", "specifications.json"), "utf8");
