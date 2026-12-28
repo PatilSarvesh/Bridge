@@ -1223,6 +1223,43 @@ describe("Bridge CLI fallback adapter", () => {
     expect(paths).toEqual([]);
   });
 
+  it("defaults run registration to the installed adapter and rejects evidence from a different client", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "bridge-cli-client-evidence-"));
+    const stdout: string[] = [];
+    const stderr: string[] = [];
+    const task = "Build an expense tracker";
+    const state: MockState = { question: {}, artifacts: [], assumptions: [] };
+    const runtime: Partial<CliRuntime> = {
+      cwd,
+      environment: {},
+      fetch: mockBridge(state),
+      stdout: (text) => stdout.push(text),
+      stderr: (text) => stderr.push(text),
+    };
+    expect(
+      await runCli(["init", "prj_payments", "--client", "claude_code", "--api-url", "http://bridge.test"], runtime),
+    ).toBe(cliExitCodes.success);
+    expect(await runCli(["run", "start", "--task", task], runtime)).toBe(cliExitCodes.success);
+    expect(state.run?.client).toBe("claude_code");
+    expect(await runCli(["run", "start", "--task", task, "--client", "codex"], runtime)).toBe(cliExitCodes.success);
+    expect(state.run?.client).toBe("codex");
+
+    const command = ["conformance", "--task", task, "--run-id", "run_cli_1"];
+    expect(await runCli(command, runtime)).toBe(cliExitCodes.pending);
+    expect(JSON.parse(stdout.at(-1) ?? "{}")).toMatchObject({
+      runId: null,
+      expectedClient: "claude_code",
+      checks: expect.arrayContaining([expect.objectContaining({ name: "task-run", status: "fail" })]),
+    });
+    expect(await runCli([...command, "--client", "codex"], runtime)).toBe(cliExitCodes.pending);
+    expect(JSON.parse(stdout.at(-1) ?? "{}")).toMatchObject({
+      runId: "run_cli_1",
+      expectedClient: "codex",
+      checks: expect.arrayContaining([expect.objectContaining({ name: "task-run", status: "pass" })]),
+    });
+    expect(await runCli([...command, "--client", "bogus"], runtime)).toBe(cliExitCodes.usage);
+  });
+
   it("returns pending conformance evidence when an agent omits governed records", async () => {
     const cwd = await mkdtemp(join(tmpdir(), "bridge-cli-conformance-failed-"));
     const stdout: string[] = [];
