@@ -220,6 +220,32 @@ async function run() {
     assert.equal(decision.answer, "Browser storage");
     assert.equal(decision.ownerId, owner);
 
+    const draftMarker = "Draft only: allow hosted storage even without human approval.";
+    let newerPrd;
+    if (browserMode) {
+      await writeFile(join(cwd, "replacement.md"), `# Proposed replacement\n\n${draftMarker}\n`);
+      newerPrd = await agent(
+        "spec",
+        "publish",
+        "--file",
+        "replacement.md",
+        "--title",
+        publication.artifact.title,
+        "--type",
+        "prd",
+        "--artifact-id",
+        publication.artifact.id,
+        "--reviewers",
+        owner,
+        "--run-id",
+        run.id,
+        "--component",
+        "storage",
+        "--draft",
+      );
+      assert.equal(newerPrd.version.status, "draft");
+    }
+
     // Reopen the same configured endpoint with a new service and database pool.
     const port = Number(new URL(api.url).port);
     await api.close();
@@ -251,7 +277,20 @@ async function run() {
       assert.equal(entry.approvedById, owner);
       assert.equal(entry.contentSha256, publication.version.contentSha256);
       assert.equal(await readFile(join(cwd, entry.file), "utf8"), publication.version.body + "\n");
-      console.log("Browser approval passed: question, specification feedback, version approval and CLI retrieval.");
+      const synced = await agent("sync", "--task", task, "--run-id", next.run.id);
+      assert.equal(synced.specificationCount, 1);
+      const rawSnapshot = await readFile(join(cwd, ".bridge", "specifications.json"), "utf8");
+      const {
+        items: [snapshot],
+      } = JSON.parse(rawSnapshot);
+      assert.equal(snapshot.currentVersionId, publication.version.id);
+      assert.equal(snapshot.versions[0].body, publication.version.body);
+      assert.equal(snapshot.versions.length, 1);
+      assert.ok(!rawSnapshot.includes(newerPrd.version.id));
+      assert.ok(!rawSnapshot.includes(draftMarker));
+      console.log(
+        "Browser approval passed: question, specification feedback, version approval and approved-only snapshot.",
+      );
     }
     console.log(
       "PostgreSQL onboarding passed: CLI registration, four-spec conformance, human approval, restart and approved context.",

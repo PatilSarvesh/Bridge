@@ -854,6 +854,8 @@ Acceptance criteria:
 4. Superseded versions remain readable to authorized users.
 5. Approved artifact summaries participate in context retrieval.
 
+CLI snapshots retain only the current approved version and its provenance. A newer unapproved revision and review history remain on the authorized canonical surfaces. Previously written snapshots require a refresh.
+
 ### BRG-083 — Display artifact version diff
 
 - **Priority:** P1
