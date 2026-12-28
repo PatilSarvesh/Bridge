@@ -504,6 +504,81 @@ describe("Bridge CLI fallback adapter", () => {
     expect(JSON.stringify(failure)).toContain("stop governed work");
   });
 
+  it("preflights a PostgreSQL API before initialization without credentials or project writes", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "bridge-cli-postgres-preflight-"));
+    const stdout: string[] = [];
+    const fetches: Array<{ url: string; init: RequestInit | undefined }> = [];
+    const state: MockState = { question: {}, artifacts: [], assumptions: [] };
+    const runtime: Partial<CliRuntime> = {
+      cwd,
+      environment: { BRIDGE_SERVICE_TOKEN: "unused-service-token", BRIDGE_PRINCIPAL_ID: "usr_architect" },
+      fetch: async (url, init) => {
+        fetches.push({ url: String(url), init });
+        return mockBridge(state)(url, init);
+      },
+      stdout: (text) => stdout.push(text),
+    };
+
+    expect(await runCli(["doctor", "--api-only", "--require-postgres", "--api-url", "http://bridge.test"], runtime))
+      .toBe(cliExitCodes.success);
+    expect(fetches).toHaveLength(1);
+    expect(fetches[0]?.url).toBe("http://bridge.test/health/ready");
+    expect(fetches[0]?.init?.method ?? "GET").toBe("GET");
+    const headers = new Headers(fetches[0]?.init?.headers);
+    expect(headers.has("authorization")).toBe(false);
+    expect(headers.has("x-bridge-principal-id")).toBe(false);
+    expect(JSON.parse(stdout.at(-1) ?? "{}")).toMatchObject({
+      ok: true,
+      configured: false,
+      repositoryBackend: "postgresql",
+    });
+  });
+
+  it.each(["memory", "legacy-backend", undefined])("requires explicit PostgreSQL evidence (%s)", async (backend) => {
+    const cwd = await mkdtemp(join(tmpdir(), "bridge-cli-backend-"));
+    const stdout: string[] = [];
+    const stderr: string[] = [];
+    const runtime: Partial<CliRuntime> = {
+      cwd,
+      environment: {},
+      fetch: async () => Response.json({
+        service: "bridge-api",
+        status: "ready",
+        checks: [{ name: "repository", status: "ready", backend }],
+      }),
+      stdout: (text) => stdout.push(text),
+      stderr: (text) => stderr.push(text),
+    };
+
+    expect(await runCli(["doctor", "--api-only"], runtime)).toBe(cliExitCodes.success);
+    if (backend === "memory") expect(stdout.at(-1)).toContain("records are lost when the API restarts");
+    expect(await runCli(["doctor", "--api-only", "--require-postgres"], runtime)).toBe(cliExitCodes.configuration);
+    expect(JSON.parse(stderr.at(-1) ?? "{}")).toMatchObject({
+      code: "POSTGRES_REQUIRED",
+      details: { repositoryBackend: backend === "memory" ? "memory" : "unknown" },
+    });
+  });
+
+  it.each([
+    { status: 200, body: "UNEXPECTED_PROXY_RESPONSE", code: "INVALID_READINESS_RESPONSE" },
+    { status: 200, body: '{"status":"ready","service":"bridge-web"}', code: "INVALID_READINESS_RESPONSE" },
+    { status: 200, body: '{"status":"ready","service":"bridge-api"}', code: "INVALID_READINESS_RESPONSE" },
+    { status: 503, body: '{"message":"UNEXPECTED_PROXY_RESPONSE"}', code: "API_NOT_READY" },
+  ])("fails when a reachable endpoint is not a ready Bridge API ($code)", async ({ status, body, code }) => {
+    const cwd = await mkdtemp(join(tmpdir(), "bridge-cli-not-ready-"));
+    const stdout: string[] = [];
+    const stderr: string[] = [];
+    expect(await runCli(["doctor", "--api-only"], {
+      cwd,
+      environment: {},
+      fetch: async () => new Response(body, { status }),
+      stdout: (text) => stdout.push(text),
+      stderr: (text) => stderr.push(text),
+    })).toBe(cliExitCodes.connection);
+    expect(JSON.parse(stderr.at(-1) ?? "{}")).toMatchObject({ code });
+    expect([...stdout, ...stderr].join("\n")).not.toContain("UNEXPECTED_PROXY_RESPONSE");
+  });
+
   it("detects stale generated instructions and points to the adapter repair command", async () => {
     const cwd = await mkdtemp(join(tmpdir(), "bridge-cli-stale-instructions-"));
     const stdout: string[] = [];

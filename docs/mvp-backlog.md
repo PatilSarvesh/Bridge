@@ -696,6 +696,8 @@ Acceptance criteria:
 5. Doctor verifies endpoint reachability, project mapping, and required instructions. **Implemented against `/health/ready`, including repository readiness, project mapping, versioned instructions, and actionable loopback-sandbox recovery; when `mcp_url` is configured, doctor also verifies an MCP JSON-RPC `initialize` response, distinguishes `401/403` authentication failures from protocol failures, recognizes a Bearer challenge, and validates bounded protected-resource metadata. It does not issue MCP tokens or claim external provider validation.**
 6. Capability level is reported accurately. **Implemented for instructions/CLI plus `instructions+mcp`, `instructions+mcp-failed`, and `not_configured` MCP states; hooks remain unconfigured.**
 
+Durable onboarding can require PostgreSQL with `bridge doctor --api-only --require-postgres` before registration. This read-only check needs no credentials or project and fails distinctly for an unavailable API and a ready but non-PostgreSQL backend. Plain doctor still supports the in-memory demo. This check does not migrate data or prove live deployment readiness.
+
 ### BRG-063 — Add essential human CLI commands
 
 - **Priority:** P0

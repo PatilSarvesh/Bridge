@@ -95,6 +95,10 @@ async function run() {
   let api;
   try {
     api = await startApi(targets, browserMode ? 4000 : 0);
+    const preflight = await agent("doctor", "--api-only", "--require-postgres", "--api-url", api.url);
+    assert.equal(preflight.ok, true);
+    assert.equal(preflight.configured, false);
+    assert.equal(preflight.repositoryBackend, "postgresql");
     const project = await bridge(
       owner,
       "init",
@@ -108,6 +112,9 @@ async function run() {
     assert.ok(project.projectId);
     assert.equal(project.registrationDisposition, "created");
     assert.match(await readFile(join(cwd, "AGENTS.md"), "utf8"), /Bridge/);
+    const doctor = await agent("doctor", "--require-postgres");
+    assert.equal(doctor.ok, true);
+    assert.equal(doctor.diagnosticPersisted, true);
     const task = "Choose storage for expense tracker entries";
     const { run, resumeContextKey } = await agent("run", "start", "--task", task);
     assert.equal(run.projectId, project.projectId);

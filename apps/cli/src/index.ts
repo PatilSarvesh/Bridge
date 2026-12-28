@@ -172,7 +172,7 @@ Usage:
   bridge install [--client <client>] [--dry-run]
   bridge repository list [project-id]
   bridge repository link [project-id] --provider <provider> --owner <owner> --name <name> --url <http(s)-url> [--idempotency-key <key>]
-  bridge doctor
+  bridge doctor [--api-only] [--require-postgres] [--api-url <url>]
   bridge conformance [project-id] --task <description> [--run-id <id>]
   bridge run start [project-id] --task <description> [--client <name>] [--capability <level>] [--continuation-mode manual|automatic] [--vendor-session-id <uuid>] [--continues <run-id> --resume-key <key>]
   bridge run get <run-id>
@@ -218,6 +218,8 @@ Connectivity:
   Installing the CLI does not start the Bridge API. A loopback CONNECTION_FAILED inside a
   sandboxed agent can occur even when Bridge is healthy on the host; grant local-network access
   and retry the same command, or use the operator/CI repository-sync workflow.
+  Use doctor --api-only --require-postgres before init to verify durable storage without login
+  or project writes. Plain doctor still supports the in-memory demo.
 
 Exit codes:
   0 success, 2 invalid input, 3 configuration, 4 connection/server,
@@ -2701,24 +2703,83 @@ async function probeMcpEndpoint(url: string, runtime: CliRuntime): Promise<McpPr
   }
 }
 
+function readyRepository(health: unknown): "memory" | "postgresql" | "unknown" {
+  const payload = asRecord(health);
+  const repositories = Array.isArray(payload?.checks)
+    ? payload.checks.map(asRecord).filter((check) => check?.name === "repository")
+    : [];
+  const repository = repositories[0];
+  if (payload?.service !== "bridge-api" || payload.status !== "ready" ||
+    repositories.length !== 1 || repository?.status !== "ready") {
+    throw new CliError(
+      "INVALID_READINESS_RESPONSE",
+      "The endpoint did not return Bridge API repository readiness. Verify the API URL, not the dashboard URL.",
+      cliExitCodes.connection,
+    );
+  }
+  return repository.backend === "memory" || repository.backend === "postgresql" ? repository.backend : "unknown";
+}
+
 async function runDoctor(
+  args: readonly string[],
   config: ProjectConfig | undefined,
   connection: ConnectionOptions,
   runtime: CliRuntime,
 ): Promise<void> {
   const checks: DoctorCheck[] = [];
   let health: unknown = null;
+  let repositoryBackend: ReturnType<typeof readyRepository> | null = null;
   try {
-    health = await bridgeFetch("/health/ready", connection, runtime);
-    checks.push({ name: "api", status: "pass", detail: `Bridge API and repository ready at ${connection.apiUrl}.` });
+    const readiness = await bridgeFetch(
+      "/health/ready", connection, runtime, { redirect: "error", signal: AbortSignal.timeout(5_000) }, false,
+    );
+    repositoryBackend = readyRepository(readiness);
+    health = {
+      service: "bridge-api",
+      status: "ready",
+      checks: [{ name: "repository", status: "ready", backend: repositoryBackend }],
+    };
+    if (args.includes("--require-postgres") && repositoryBackend !== "postgresql") {
+      throw new CliError(
+        "POSTGRES_REQUIRED",
+        repositoryBackend === "memory"
+          ? "Bridge is using in-memory storage. Start the API with its PostgreSQL configuration and retry before registering a durable project."
+          : "Bridge did not report a PostgreSQL backend. Verify the API URL and storage configuration before continuing.",
+        cliExitCodes.configuration,
+        { repositoryBackend },
+      );
+    }
+    checks.push({
+      name: "api",
+      status: "pass",
+      detail: repositoryBackend === "memory"
+        ? "Bridge API is ready with in-memory storage; records are lost when the API restarts."
+        : `Bridge API and repository ready at ${connection.apiUrl}.`,
+    });
   } catch (error) {
+    const httpStatus = error instanceof CliError ? error.details?.status : undefined;
+    const failure = typeof httpStatus === "number"
+      ? new CliError(
+        "API_NOT_READY",
+        httpStatus === 503
+          ? "Bridge API readiness returned 503. Verify the repository is available and check the API logs."
+          : `Bridge API readiness returned HTTP ${httpStatus}. Verify the API URL and /health/ready endpoint.`,
+        cliExitCodes.connection,
+        { status: httpStatus },
+      )
+      : error;
     checks.push({
       name: "api",
       status: "fail",
-      detail: error instanceof CliError ? error.message : "Bridge API health check failed.",
+      detail: failure instanceof CliError ? failure.message : "Bridge API health check failed.",
     });
-    output(runtime, { ok: false, configured: Boolean(config), apiUrl: connection.apiUrl, health, checks });
-    throw error;
+    output(runtime, { ok: false, configured: Boolean(config), apiUrl: connection.apiUrl, repositoryBackend, health, checks });
+    throw failure;
+  }
+
+  if (args.includes("--api-only")) {
+    output(runtime, { ok: true, configured: Boolean(config), apiUrl: connection.apiUrl, repositoryBackend, health, checks });
+    return;
   }
 
   if (!config) {
@@ -2727,7 +2788,7 @@ async function runDoctor(
       status: "fail",
       detail: "No .bridge/project.yaml was found; run `bridge init` first.",
     });
-    output(runtime, { ok: false, configured: false, apiUrl: connection.apiUrl, health, checks });
+    output(runtime, { ok: false, configured: false, apiUrl: connection.apiUrl, repositoryBackend, health, checks });
     throw new CliError(
       "PROJECT_NOT_CONFIGURED",
       "Bridge is reachable, but this repository is not configured.",
@@ -2894,6 +2955,7 @@ async function runDoctor(
     configured: true,
     projectId: config.projectId,
     apiUrl: connection.apiUrl,
+    repositoryBackend,
     client: config.client,
     mcpUrl: configuredMcpUrl ?? null,
     capabilityLevel,
@@ -3168,7 +3230,7 @@ async function executeCli(args: readonly string[], runtime: CliRuntime): Promise
   }
 
   if (command === "doctor") {
-    await runDoctor(config, connection, runtime);
+    await runDoctor(args, config, connection, runtime);
     return;
   }
 

@@ -163,6 +163,7 @@ Responsibilities:
 - Local tarball packaging, isolated installed-binary smoke coverage, and tag-driven checksummed GitHub Release creation; registry publication remains future work.
 - `doctor` diagnostics for API and repository readiness, project mapping, versioned generated
   instructions, adapter markers, and actionable loopback-sandbox recovery.
+- `doctor --api-only --require-postgres` validates the existing public REST readiness response without credentials, project calls, or diagnostic writes. It requires the API to identify its ready repository as PostgreSQL, not just return HTTP 200. Ordinary doctor still checks the configured project and records bounded diagnostics.
 - Human-friendly access to context, questions, assumptions, and artifact publishing.
 - Interactive `login`, `logout`, and authentication status through public-client Authorization Code + S256 PKCE, a hardened exact loopback callback, and API-side bearer-token/membership validation.
 - API-specific human-token storage in macOS Keychain or Linux Secret Service, with refresh-or-login behavior and no repository credential files; organization-admin service-identity create/list/rotate/revoke commands use the REST boundary and do not persist one-time bearer tokens.
