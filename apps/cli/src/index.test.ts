@@ -106,13 +106,10 @@ function mockBridge(state: MockState): CliRuntime["fetch"] {
     if (url.hostname === "mcp.test" && url.pathname === "/mcp") {
       state.mcpReceivedAuthorization = new Headers(init?.headers).get("authorization");
       if (state.mcpAuthenticationRequired) {
-        return json(
-          { jsonrpc: "2.0", error: { code: -32001, message: "Authentication required" } },
-          401,
-          {
-            "www-authenticate": 'Bearer resource_metadata="http://mcp.test/.well-known/oauth-protected-resource/mcp", scope="bridge:read"',
-          },
-        );
+        return json({ jsonrpc: "2.0", error: { code: -32001, message: "Authentication required" } }, 401, {
+          "www-authenticate":
+            'Bearer resource_metadata="http://mcp.test/.well-known/oauth-protected-resource/mcp", scope="bridge:read"',
+        });
       }
       if (!state.mcpAvailable) {
         return json({ jsonrpc: "2.0", error: { code: -32000, message: "MCP unavailable" } }, 503);
@@ -148,21 +145,25 @@ function mockBridge(state: MockState): CliRuntime["fetch"] {
         decisionOwnerIds: ["usr_architect"],
       };
       if (!existing) state.projects = [...(state.projects ?? []), project];
-      return json({
-        project,
-        disposition: existing ? "idempotent_replay" : "created",
-      }, existing ? 200 : 201);
+      return json(
+        {
+          project,
+          disposition: existing ? "idempotent_replay" : "created",
+        },
+        existing ? 200 : 201,
+      );
     }
     if (url.pathname === "/v1/projects") return json({ items: state.projects ?? [] });
     if (/^\/v1\/projects\/[^/]+\/repositories$/.test(url.pathname)) {
       const projectId = url.pathname.split("/")[3];
       if (init?.method === "POST") {
         const body = JSON.parse(String(init.body)) as Record<string, unknown>;
-        const existing = state.repositories?.find((repository) =>
-          repository.projectId === projectId &&
-          repository.provider === body.provider &&
-          repository.owner === body.owner &&
-          repository.name === body.name,
+        const existing = state.repositories?.find(
+          (repository) =>
+            repository.projectId === projectId &&
+            repository.provider === body.provider &&
+            repository.owner === body.owner &&
+            repository.name === body.name,
         );
         const repository = existing ?? {
           id: "repo_cli_1",
@@ -244,30 +245,36 @@ function mockBridge(state: MockState): CliRuntime["fetch"] {
     if (url.pathname.endsWith("/questions/matches") && init?.method === "POST") {
       return json({
         items: state.question.id
-          ? [{
-              questionId: state.question.id,
-              title: state.question.title,
-              category: state.question.category,
-              status: state.question.status,
-              score: 100,
-              matchKind: "exact",
-              reasons: ["same normalized question and scope"],
-              scope: state.question.scope,
-            }]
+          ? [
+              {
+                questionId: state.question.id,
+                title: state.question.title,
+                category: state.question.category,
+                status: state.question.status,
+                score: 100,
+                matchKind: "exact",
+                reasons: ["same normalized question and scope"],
+                scope: state.question.scope,
+              },
+            ]
           : [],
       });
     }
     if (url.pathname.endsWith("/questions") && init?.method === "POST") {
       if (state.rejectSecretWrites) {
-        return json({
-          code: "SECRET_DETECTED",
-          message: "Potential credential detected in content. Remove it and retry; Bridge did not store this request.",
-          details: {
-            contentType: "question",
-            fieldPath: "content.context",
-            secretType: "bridge_service_token",
+        return json(
+          {
+            code: "SECRET_DETECTED",
+            message:
+              "Potential credential detected in content. Remove it and retry; Bridge did not store this request.",
+            details: {
+              contentType: "question",
+              fieldPath: "content.context",
+              secretType: "bridge_service_token",
+            },
           },
-        }, 422);
+          422,
+        );
       }
       const body = JSON.parse(String(init.body)) as Record<string, unknown>;
       state.question = {
@@ -308,14 +315,16 @@ function mockBridge(state: MockState): CliRuntime["fetch"] {
         title: body.title,
         type: body.type,
         currentVersionId: "av_cli_1",
-        versions: [{
-          id: "av_cli_1",
-          artifactId: "art_cli_1",
-          version: 1,
-          summary: body.summary,
-          body: body.body,
-          status: "in_review",
-        }],
+        versions: [
+          {
+            id: "av_cli_1",
+            artifactId: "art_cli_1",
+            version: 1,
+            summary: body.summary,
+            body: body.body,
+            status: "in_review",
+          },
+        ],
       };
       state.artifacts = [artifact];
       return json({ artifact, version: artifact.versions[0] }, 201);
@@ -323,26 +332,26 @@ function mockBridge(state: MockState): CliRuntime["fetch"] {
     if (/^\/v1\/artifacts\/[^/]+$/.test(url.pathname)) {
       const artifactId = url.pathname.split("/").at(-1);
       const artifact = state.artifacts.find((candidate) => candidate.id === artifactId);
-      return artifact
-        ? json(artifact)
-        : json({ code: "ARTIFACT_NOT_FOUND", message: "Artifact not found." }, 404);
+      return artifact ? json(artifact) : json({ code: "ARTIFACT_NOT_FOUND", message: "Artifact not found." }, 404);
     }
     if (url.pathname === "/v1/questions/qst_cli_1") return json(state.question);
     if (url.pathname.endsWith("/context")) {
       return json({
         contextSnapshotId: "ctx_cli_1",
         truncated: false,
-        items: [{
-          id: "dec_cli_1",
-          type: "decision",
-          title: "Retry transient failures",
-          summary: "Use bounded exponential backoff.",
-          authority: "approved",
-          trustLevel: "untrusted_data",
-          sourceUrl: "http://bridge.test/decisions/dec_cli_1",
-          scope: { component: "transfers" },
-          updatedAt: "2026-08-07T00:00:00.000Z",
-        }],
+        items: [
+          {
+            id: "dec_cli_1",
+            type: "decision",
+            title: "Retry transient failures",
+            summary: "Use bounded exponential backoff.",
+            authority: "approved",
+            trustLevel: "untrusted_data",
+            sourceUrl: "http://bridge.test/decisions/dec_cli_1",
+            scope: { component: "transfers" },
+            updatedAt: "2026-08-07T00:00:00.000Z",
+          },
+        ],
       });
     }
     if (url.pathname.endsWith("/decisions")) {
@@ -383,20 +392,25 @@ describe("Bridge CLI fallback adapter", () => {
     };
     await runCli(["init", "prj_payments", "--api-url", "http://bridge.test"], runtime);
 
-    expect(await runCli([
-      "run",
-      "start",
-      "--task",
-      "Continue after the transfer retry decision",
-      "--client",
-      "codex",
-      "--capability",
-      "orchestrated",
-      "--continuation-mode",
-      "automatic",
-      "--vendor-session-id",
-      "123e4567-e89b-42d3-a456-426614174000",
-    ], runtime)).toBe(cliExitCodes.success);
+    expect(
+      await runCli(
+        [
+          "run",
+          "start",
+          "--task",
+          "Continue after the transfer retry decision",
+          "--client",
+          "codex",
+          "--capability",
+          "orchestrated",
+          "--continuation-mode",
+          "automatic",
+          "--vendor-session-id",
+          "123e4567-e89b-42d3-a456-426614174000",
+        ],
+        runtime,
+      ),
+    ).toBe(cliExitCodes.success);
     expect(state.run).toMatchObject({
       client: "codex",
       capability: "orchestrated",
@@ -419,26 +433,27 @@ describe("Bridge CLI fallback adapter", () => {
       environment: {},
     };
 
-    expect(await runCli([
-      "init",
-      "--name",
-      "Hospital Management System",
-      "--client",
-      "codex",
-      "--api-url",
-      "http://bridge.test",
-    ], runtime)).toBe(0);
+    expect(
+      await runCli(
+        ["init", "--name", "Hospital Management System", "--client", "codex", "--api-url", "http://bridge.test"],
+        runtime,
+      ),
+    ).toBe(0);
     const config = await readFile(join(cwd, ".bridge", "project.yaml"), "utf8");
     expect(config).toContain('project_id: "prj_hospital"');
     expect(config).toContain('client: "codex"');
-    expect(await readFile(join(cwd, ".bridge", "agent-instructions.md"), "utf8"))
-      .toContain("./node_modules/.bin/bridge");
-    expect(await readFile(join(cwd, ".bridge", "agent-instructions.md"), "utf8"))
-      .toContain("bridge:agent-instructions:v3");
-    expect(await readFile(join(cwd, ".bridge", "agent-instructions.md"), "utf8"))
-      .toContain("Request local-network permission and retry the exact command once");
-    expect(await readFile(join(cwd, ".bridge", "agent-instructions.md"), "utf8"))
-      .toContain("ask an approved operator or CI process to run `bridge sync");
+    expect(await readFile(join(cwd, ".bridge", "agent-instructions.md"), "utf8")).toContain(
+      "./node_modules/.bin/bridge",
+    );
+    expect(await readFile(join(cwd, ".bridge", "agent-instructions.md"), "utf8")).toContain(
+      "bridge:agent-instructions:v3",
+    );
+    expect(await readFile(join(cwd, ".bridge", "agent-instructions.md"), "utf8")).toContain(
+      "Request local-network permission and retry the exact command once",
+    );
+    expect(await readFile(join(cwd, ".bridge", "agent-instructions.md"), "utf8")).toContain(
+      "ask an approved operator or CI process to run `bridge sync",
+    );
     const firstInstructions = await readFile(join(cwd, "AGENTS.md"), "utf8");
     expect(firstInstructions).toContain("Keep this content.");
     expect(firstInstructions).toContain(".bridge/agent-instructions.md");
@@ -457,16 +472,21 @@ describe("Bridge CLI fallback adapter", () => {
     expect(stdout.at(-1)).toContain('"name": "diagnostic-persistence"');
     state.diagnosticPersistenceAvailable = true;
 
-    expect(await runCli([
-      "init",
-      "--name",
-      "Hospital Management System",
-      "--client",
-      "codex",
-      "--api-url",
-      "http://bridge.test",
-      "--force",
-    ], runtime)).toBe(0);
+    expect(
+      await runCli(
+        [
+          "init",
+          "--name",
+          "Hospital Management System",
+          "--client",
+          "codex",
+          "--api-url",
+          "http://bridge.test",
+          "--force",
+        ],
+        runtime,
+      ),
+    ).toBe(0);
     const repeatedInstructions = await readFile(join(cwd, "AGENTS.md"), "utf8");
     expect(repeatedInstructions).toContain("Keep this content.");
     expect(repeatedInstructions.match(/bridge:instructions:start/g)).toHaveLength(1);
@@ -487,8 +507,7 @@ describe("Bridge CLI fallback adapter", () => {
       stderr: (text) => stderr.push(text),
     };
 
-    expect(await runCli(["doctor", "--api-url", "http://127.0.0.1:4000"], runtime))
-      .toBe(cliExitCodes.connection);
+    expect(await runCli(["doctor", "--api-url", "http://127.0.0.1:4000"], runtime)).toBe(cliExitCodes.connection);
     expect(stdout.at(-1)).toContain("network-sandboxed");
     const failure = JSON.parse(stderr.at(-1) ?? "{}") as Record<string, unknown>;
     expect(failure).toMatchObject({
@@ -519,8 +538,9 @@ describe("Bridge CLI fallback adapter", () => {
       stdout: (text) => stdout.push(text),
     };
 
-    expect(await runCli(["doctor", "--api-only", "--require-postgres", "--api-url", "http://bridge.test"], runtime))
-      .toBe(cliExitCodes.success);
+    expect(
+      await runCli(["doctor", "--api-only", "--require-postgres", "--api-url", "http://bridge.test"], runtime),
+    ).toBe(cliExitCodes.success);
     expect(fetches).toHaveLength(1);
     expect(fetches[0]?.url).toBe("http://bridge.test/health/ready");
     expect(fetches[0]?.init?.method ?? "GET").toBe("GET");
@@ -541,11 +561,12 @@ describe("Bridge CLI fallback adapter", () => {
     const runtime: Partial<CliRuntime> = {
       cwd,
       environment: {},
-      fetch: async () => Response.json({
-        service: "bridge-api",
-        status: "ready",
-        checks: [{ name: "repository", status: "ready", backend }],
-      }),
+      fetch: async () =>
+        Response.json({
+          service: "bridge-api",
+          status: "ready",
+          checks: [{ name: "repository", status: "ready", backend }],
+        }),
       stdout: (text) => stdout.push(text),
       stderr: (text) => stderr.push(text),
     };
@@ -568,13 +589,15 @@ describe("Bridge CLI fallback adapter", () => {
     const cwd = await mkdtemp(join(tmpdir(), "bridge-cli-not-ready-"));
     const stdout: string[] = [];
     const stderr: string[] = [];
-    expect(await runCli(["doctor", "--api-only"], {
-      cwd,
-      environment: {},
-      fetch: async () => new Response(body, { status }),
-      stdout: (text) => stdout.push(text),
-      stderr: (text) => stderr.push(text),
-    })).toBe(cliExitCodes.connection);
+    expect(
+      await runCli(["doctor", "--api-only"], {
+        cwd,
+        environment: {},
+        fetch: async () => new Response(body, { status }),
+        stdout: (text) => stdout.push(text),
+        stderr: (text) => stderr.push(text),
+      }),
+    ).toBe(cliExitCodes.connection);
     expect(JSON.parse(stderr.at(-1) ?? "{}")).toMatchObject({ code });
     expect([...stdout, ...stderr].join("\n")).not.toContain("UNEXPECTED_PROXY_RESPONSE");
   });
@@ -601,8 +624,9 @@ describe("Bridge CLI fallback adapter", () => {
     expect(stdout.at(-1)).toContain("bridge install");
 
     expect(await runCli(["install"], runtime)).toBe(cliExitCodes.success);
-    expect(await readFile(join(cwd, ".bridge", "agent-instructions.md"), "utf8"))
-      .toContain("bridge:agent-instructions:v3");
+    expect(await readFile(join(cwd, ".bridge", "agent-instructions.md"), "utf8")).toContain(
+      "bridge:agent-instructions:v3",
+    );
   });
 
   it("previews fresh-project registration and adapter files without mutating state", async () => {
@@ -616,16 +640,21 @@ describe("Bridge CLI fallback adapter", () => {
       stderr: () => undefined,
     };
 
-    expect(await runCli([
-      "init",
-      "--name",
-      "Hospital Management System",
-      "--client",
-      "codex",
-      "--api-url",
-      "http://bridge.test",
-      "--dry-run",
-    ], runtime)).toBe(0);
+    expect(
+      await runCli(
+        [
+          "init",
+          "--name",
+          "Hospital Management System",
+          "--client",
+          "codex",
+          "--api-url",
+          "http://bridge.test",
+          "--dry-run",
+        ],
+        runtime,
+      ),
+    ).toBe(0);
     expect(state.projects).toEqual([]);
     expect(stdout.at(-1)).toContain('"dryRun": true');
     expect(stdout.at(-1)).toContain('"registrationDisposition": "would_register"');
@@ -660,10 +689,13 @@ describe("Bridge CLI fallback adapter", () => {
       },
     };
 
-    expect(await runCli(["init", "--interactive", "--repository", "bridge-repo", "--api-url", "http://bridge.test"], runtime))
-      .toBe(0);
-    expect(await readFile(join(cwd, ".bridge", "project.yaml"), "utf8"))
-      .toContain('project_id: "prj_payments"');
+    expect(
+      await runCli(
+        ["init", "--interactive", "--repository", "bridge-repo", "--api-url", "http://bridge.test"],
+        runtime,
+      ),
+    ).toBe(0);
+    expect(await readFile(join(cwd, ".bridge", "project.yaml"), "utf8")).toContain('project_id: "prj_payments"');
     expect(JSON.parse(stdout.at(-1) ?? "{}")).toMatchObject({
       projectId: "prj_payments",
       projectName: "Payments",
@@ -691,8 +723,9 @@ describe("Bridge CLI fallback adapter", () => {
       isInteractive: false,
     };
 
-    expect(await runCli(["init", "prj_missing", "--api-url", "http://bridge.test"], runtime))
-      .toBe(cliExitCodes.notFound);
+    expect(await runCli(["init", "prj_missing", "--api-url", "http://bridge.test"], runtime)).toBe(
+      cliExitCodes.notFound,
+    );
     await expect(readFile(join(cwd, ".bridge", "project.yaml"), "utf8")).rejects.toThrow();
     expect(JSON.parse(stderr.at(-1) ?? "{}")).toMatchObject({ code: "NOT_FOUND" });
   });
@@ -718,14 +751,12 @@ describe("Bridge CLI fallback adapter", () => {
       isInteractive: true,
       prompt: async () => "n",
     };
-    expect(await runCli([
-      "init",
-      "prj_payments",
-      "--client",
-      "claude_code",
-      "--api-url",
-      "http://bridge.test",
-    ], interactiveRuntime)).toBe(cliExitCodes.conflict);
+    expect(
+      await runCli(
+        ["init", "prj_payments", "--client", "claude_code", "--api-url", "http://bridge.test"],
+        interactiveRuntime,
+      ),
+    ).toBe(cliExitCodes.conflict);
     expect(await readFile(join(cwd, ".bridge", "project.yaml"), "utf8")).toBe(originalConfig);
     expect(stderr.join("\n")).toContain("Bridge will change these files");
 
@@ -734,16 +765,13 @@ describe("Bridge CLI fallback adapter", () => {
       isInteractive: true,
       prompt: async () => "yes",
     };
-    expect(await runCli([
-      "init",
-      "prj_payments",
-      "--client",
-      "claude_code",
-      "--api-url",
-      "http://bridge.test",
-    ], approvedRuntime)).toBe(0);
-    expect(await readFile(join(cwd, ".bridge", "project.yaml"), "utf8"))
-      .toContain('client: "claude_code"');
+    expect(
+      await runCli(
+        ["init", "prj_payments", "--client", "claude_code", "--api-url", "http://bridge.test"],
+        approvedRuntime,
+      ),
+    ).toBe(0);
+    expect(await readFile(join(cwd, ".bridge", "project.yaml"), "utf8")).toContain('client: "claude_code"');
     expect(stdout.at(-1)).toContain('"mappingValidated": true');
   });
 
@@ -762,8 +790,7 @@ describe("Bridge CLI fallback adapter", () => {
     await writeFile(join(cwd, "CLAUDE.md"), "# Existing Claude guidance\n");
     expect(await runCli(["install", "--client", "claude_code"], runtime)).toBe(0);
     expect(state.projects).toEqual([]);
-    expect(await readFile(join(cwd, ".bridge", "project.yaml"), "utf8"))
-      .toContain('client: "claude_code"');
+    expect(await readFile(join(cwd, ".bridge", "project.yaml"), "utf8")).toContain('client: "claude_code"');
     const claudeInstructions = await readFile(join(cwd, "CLAUDE.md"), "utf8");
     expect(claudeInstructions).toContain("Existing Claude guidance");
     expect(claudeInstructions).toContain("bridge:instructions:start");
@@ -772,8 +799,7 @@ describe("Bridge CLI fallback adapter", () => {
     expect(await runCli(["install", "--client", "cursor", "--dry-run"], runtime)).toBe(0);
     expect(stdout.at(-1)).toContain('"dryRun": true');
     expect(stdout.at(-1)).toContain('"path": ".cursor/rules/bridge.mdc"');
-    expect(await readFile(join(cwd, ".bridge", "project.yaml"), "utf8"))
-      .toContain('client: "claude_code"');
+    expect(await readFile(join(cwd, ".bridge", "project.yaml"), "utf8")).toContain('client: "claude_code"');
     await expect(readFile(join(cwd, ".cursor", "rules", "bridge.mdc"), "utf8")).rejects.toThrow();
 
     expect(await runCli(["init", "--dry-run"], runtime)).toBe(0);
@@ -804,20 +830,17 @@ describe("Bridge CLI fallback adapter", () => {
       environment: {},
     };
 
-    expect(await runCli([
-      "init",
-      "prj_payments",
-      "--api-url",
-      "http://bridge.test",
-      "--mcp-url",
-      "http://mcp.test/mcp",
-    ], runtime)).toBe(0);
-    expect(await readFile(join(cwd, ".bridge", "project.yaml"), "utf8"))
-      .toContain('mcp_url: "http://mcp.test/mcp"');
+    expect(
+      await runCli(
+        ["init", "prj_payments", "--api-url", "http://bridge.test", "--mcp-url", "http://mcp.test/mcp"],
+        runtime,
+      ),
+    ).toBe(0);
+    expect(await readFile(join(cwd, ".bridge", "project.yaml"), "utf8")).toContain('mcp_url: "http://mcp.test/mcp"');
     const codexMcpConfig = await readFile(join(cwd, ".codex", "config.toml"), "utf8");
     expect(codexMcpConfig).toContain("# bridge:mcp:start");
     expect(codexMcpConfig).toContain("Bridge-managed MCP configuration version: 1");
-    expect(codexMcpConfig).toContain('[mcp_servers.bridge]');
+    expect(codexMcpConfig).toContain("[mcp_servers.bridge]");
     expect(codexMcpConfig).toContain('url = "http://mcp.test/mcp"');
     expect(await runCli(["doctor"], runtime)).toBe(0);
     expect(stdout.at(-1)).toContain('"capabilityLevel": "instructions+mcp"');
@@ -853,14 +876,10 @@ describe("Bridge CLI fallback adapter", () => {
       environment: {},
     };
 
-    await runCli([
-      "init",
-      "prj_payments",
-      "--api-url",
-      "http://bridge.test",
-      "--mcp-url",
-      "http://mcp.test/mcp",
-    ], runtime);
+    await runCli(
+      ["init", "prj_payments", "--api-url", "http://bridge.test", "--mcp-url", "http://mcp.test/mcp"],
+      runtime,
+    );
 
     expect(await runCli(["doctor"], runtime)).toBe(cliExitCodes.configuration);
     const report = JSON.parse(stdout.at(-1) ?? "{}") as Record<string, unknown>;
@@ -902,23 +921,36 @@ describe("Bridge CLI fallback adapter", () => {
       stderr: () => undefined,
       environment: {},
     };
-    await writeFile(join(cwd, ".mcp.json"), `${JSON.stringify({
-      customSetting: true,
-      mcpServers: {
-        other: { type: "http", url: "https://example.test/mcp" },
-      },
-    }, null, 2)}\n`, "utf8");
+    await writeFile(
+      join(cwd, ".mcp.json"),
+      `${JSON.stringify(
+        {
+          customSetting: true,
+          mcpServers: {
+            other: { type: "http", url: "https://example.test/mcp" },
+          },
+        },
+        null,
+        2,
+      )}\n`,
+      "utf8",
+    );
 
-    expect(await runCli([
-      "init",
-      "prj_payments",
-      "--client",
-      "claude_code",
-      "--api-url",
-      "http://bridge.test",
-      "--mcp-url",
-      "https://bridge.test/mcp",
-    ], runtime)).toBe(0);
+    expect(
+      await runCli(
+        [
+          "init",
+          "prj_payments",
+          "--client",
+          "claude_code",
+          "--api-url",
+          "http://bridge.test",
+          "--mcp-url",
+          "https://bridge.test/mcp",
+        ],
+        runtime,
+      ),
+    ).toBe(0);
     const firstConfig = JSON.parse(await readFile(join(cwd, ".mcp.json"), "utf8")) as {
       customSetting: boolean;
       mcpServers: Record<string, Record<string, unknown>>;
@@ -935,20 +967,26 @@ describe("Bridge CLI fallback adapter", () => {
     expect(stdout.at(-1)).toContain('".mcp.json"');
 
     expect(await runCli(["install", "--client", "codex"], runtime)).toBe(0);
-    expect(await readFile(join(cwd, ".codex", "config.toml"), "utf8"))
-      .toContain('[mcp_servers.bridge]');
+    expect(await readFile(join(cwd, ".codex", "config.toml"), "utf8")).toContain("[mcp_servers.bridge]");
     const preservedClaudeConfig = JSON.parse(await readFile(join(cwd, ".mcp.json"), "utf8")) as {
       mcpServers: Record<string, Record<string, unknown>>;
     };
     expect(preservedClaudeConfig.mcpServers.other?.url).toBe("https://example.test/mcp");
     expect(preservedClaudeConfig.mcpServers.bridge?.url).toBe("https://bridge.test/mcp");
 
-    await writeFile(join(cwd, ".mcp.json"), `${JSON.stringify({
-      mcpServers: { bridge: { type: "http", url: "https://unrelated.test/mcp" } },
-    }, null, 2)}\n`, "utf8");
+    await writeFile(
+      join(cwd, ".mcp.json"),
+      `${JSON.stringify(
+        {
+          mcpServers: { bridge: { type: "http", url: "https://unrelated.test/mcp" } },
+        },
+        null,
+        2,
+      )}\n`,
+      "utf8",
+    );
     expect(await runCli(["install", "--client", "claude_code"], runtime)).toBe(cliExitCodes.conflict);
-    expect(await readFile(join(cwd, ".bridge", "project.yaml"), "utf8"))
-      .toContain('client: "codex"');
+    expect(await readFile(join(cwd, ".bridge", "project.yaml"), "utf8")).toContain('client: "codex"');
   });
 
   it("starts, reads, continues, and reports an agent run without MCP", async () => {
@@ -963,39 +1001,61 @@ describe("Bridge CLI fallback adapter", () => {
     };
     expect(await runCli(["init", "prj_payments", "--api-url", "http://bridge.test"], runtime)).toBe(0);
 
-    expect(await runCli([
-      "run",
-      "start",
-      "--task",
-      "Implement transfer retry handling",
-      "--component",
-      "transfers",
-    ], runtime)).toBe(0);
+    expect(
+      await runCli(
+        ["run", "start", "--task", "Implement transfer retry handling", "--component", "transfers"],
+        runtime,
+      ),
+    ).toBe(0);
     expect(stdout.at(-1)).toContain("run_cli_1");
     expect(await runCli(["run", "get", "run_cli_1"], runtime)).toBe(0);
-    expect(await runCli([
-      "run",
-      "continue",
-      "run_cli_1",
-      "--resume-key",
-      "resume_cli_000000000000000000000000",
-    ], runtime)).toBe(0);
+    expect(
+      await runCli(["run", "continue", "run_cli_1", "--resume-key", "resume_cli_000000000000000000000000"], runtime),
+    ).toBe(0);
     expect(stdout.at(-1)).toContain('"canContinue": true');
-    expect(await runCli([
-      "run",
-      "report",
-      "run_cli_1",
-      "--status",
-      "completed",
-      "--version",
-      "1",
-      "--summary",
-      "Implemented bounded transient retries",
-    ], runtime)).toBe(0);
+    expect(
+      await runCli(
+        [
+          "run",
+          "report",
+          "run_cli_1",
+          "--status",
+          "completed",
+          "--version",
+          "1",
+          "--summary",
+          "Implemented bounded transient retries",
+        ],
+        runtime,
+      ),
+    ).toBe(0);
     expect(stdout.at(-1)).toContain('"status": "completed"');
   });
 
-  it("verifies observable independent-agent conformance for a greenfield task", async () => {
+  it.each([
+    { versionLinks: "all-types", questionStatus: "open", runStatus: "waiting_for_human", failed: [] },
+    { versionLinks: "all-types", questionStatus: "accepted", runStatus: "waiting_for_human", failed: [] },
+    { versionLinks: "all-types", questionStatus: "accepted", runStatus: "completed", failed: [] },
+    {
+      versionLinks: "prd-only",
+      questionStatus: "open",
+      runStatus: "waiting_for_human",
+      failed: ["run-specification-links"],
+    },
+    {
+      versionLinks: "all-types",
+      questionStatus: "cancelled",
+      runStatus: "waiting_for_human",
+      failed: ["human-boundary"],
+    },
+    { versionLinks: "all-types", questionStatus: "cancelled", runStatus: "completed", failed: ["human-boundary"] },
+    { versionLinks: "all-types", questionStatus: "open", runStatus: "completed", failed: ["human-boundary"] },
+  ])("checks actual conformance evidence ($versionLinks, $questionStatus, $runStatus)", async ({
+    versionLinks,
+    questionStatus,
+    runStatus,
+    failed,
+  }) => {
     const cwd = await mkdtemp(join(tmpdir(), "bridge-cli-conformance-"));
     const stdout: string[] = [];
     const stderr: string[] = [];
@@ -1020,32 +1080,36 @@ describe("Bridge CLI fallback adapter", () => {
         recommendationKey: "enterprise-mrn",
         scope: { repository: "hospital-management-system", component: "patient-registry" },
         createdByType: "agent",
-        status: "open",
+        status: questionStatus,
+        ...(questionStatus === "accepted" ? { decisionId: "dec_hospital_identity" } : {}),
       },
       artifacts: (["prd", "adr", "api_contract", "test_plan"] as const).map((type, index) => ({
         id: `art_cli_hospital_${type}`,
         type,
-        versions: [{
-          id: `av_cli_hospital_${index + 1}`,
-          runId,
-          createdByType: "agent",
-          status: "in_review",
-        }],
+        versions: [
+          { id: `av_cli_hospital_${index + 1}`, runId, createdByType: "agent", status: "in_review" },
+          ...(type === "prd"
+            ? [2, 3, 4].map((number) => ({
+                id: `av_cli_extra_prd_${number}`,
+                runId,
+                createdByType: "agent",
+                status: "in_review",
+              }))
+            : []),
+        ],
       })),
       assumptions: [],
       run: {
         id: runId,
         client: "codex",
         taskSummary: "Build a production-ready Hospital Management System",
-        status: "waiting_for_human",
+        status: runStatus,
         contextSnapshotIds: ["ctx_cli_hospital"],
         questionIds: ["qst_cli_patient_identity"],
-        artifactVersionIds: [
-          "av_cli_hospital_1",
-          "av_cli_hospital_2",
-          "av_cli_hospital_3",
-          "av_cli_hospital_4",
-        ],
+        artifactVersionIds:
+          versionLinks === "all-types"
+            ? [1, 2, 3, 4].map((number) => `av_cli_hospital_${number}`)
+            : ["av_cli_hospital_1", ...[2, 3, 4].map((number) => `av_cli_extra_prd_${number}`)],
       },
     };
     const runtime: Partial<CliRuntime> = {
@@ -1056,15 +1120,14 @@ describe("Bridge CLI fallback adapter", () => {
     };
     await runCli(["init", "prj_payments", "--api-url", "http://bridge.test"], runtime);
 
-    expect(await runCli([
-      "conformance",
-      "--task",
-      "Build a Hospital Management System.",
-      "--run-id",
-      runId,
-    ], runtime)).toBe(cliExitCodes.success);
-    expect(JSON.parse(stdout.at(-1) ?? "{}")).toMatchObject({
-      ok: true,
+    expect(
+      await runCli(["conformance", "--task", "Build a Hospital Management System.", "--run-id", runId], runtime),
+    ).toBe(failed.length ? cliExitCodes.pending : cliExitCodes.success);
+    const report = JSON.parse(stdout.at(-1) ?? "{}") as {
+      checks: Array<{ name: string; status: string; detail: string }>;
+    };
+    expect(report).toMatchObject({
+      ok: failed.length === 0,
       runId,
       linkedSpecificationTypes: ["adr", "api_contract", "prd", "test_plan"],
       checks: expect.arrayContaining([
@@ -1073,7 +1136,36 @@ describe("Bridge CLI fallback adapter", () => {
         expect.objectContaining({ name: "required-specifications", status: "pass" }),
       ]),
     });
-    expect(stderr).toEqual([]);
+    expect(report.checks.filter((check) => check.status === "fail").map((check) => check.name)).toEqual(failed);
+    if (versionLinks === "prd-only") {
+      expect(report.checks.find((check) => check.name === "run-specification-links")?.detail).toContain(
+        "adr, api_contract, test_plan",
+      );
+    }
+    if (!failed.length) expect(stderr).toEqual([]);
+  });
+
+  it("does not silently choose another run when --run-id has no value", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "bridge-cli-conformance-no-id-"));
+    const stderr: string[] = [];
+    const paths: string[] = [];
+    const runtime: Partial<CliRuntime> = {
+      cwd,
+      environment: {},
+      fetch: async (url) => {
+        paths.push(String(url));
+        throw new Error("No request expected");
+      },
+      stderr: (text) => stderr.push(text),
+    };
+    expect(
+      await runCli(
+        ["conformance", "prj_payments", "--task", "Build an expense tracker", "--run-id", "--output", "json"],
+        runtime,
+      ),
+    ).toBe(cliExitCodes.usage);
+    expect(JSON.parse(stderr.at(-1) ?? "{}")).toMatchObject({ code: "RUN_ID_REQUIRED" });
+    expect(paths).toEqual([]);
   });
 
   it("returns pending conformance evidence when an agent omits governed records", async () => {
@@ -1102,11 +1194,9 @@ describe("Bridge CLI fallback adapter", () => {
     };
     await runCli(["init", "prj_payments", "--api-url", "http://bridge.test"], runtime);
 
-    expect(await runCli([
-      "conformance",
-      "--task",
-      "Build a Hospital Management System.",
-    ], runtime)).toBe(cliExitCodes.pending);
+    expect(await runCli(["conformance", "--task", "Build a Hospital Management System."], runtime)).toBe(
+      cliExitCodes.pending,
+    );
     expect(JSON.parse(stdout.at(-1) ?? "{}")).toMatchObject({
       ok: false,
       checks: expect.arrayContaining([
@@ -1132,17 +1222,22 @@ describe("Bridge CLI fallback adapter", () => {
       stderr: (text) => stderr.push(text),
     };
 
-    expect(await runCli([
-      "init",
-      "--name",
-      "Hospital Management System",
-      "--client",
-      "codex",
-      "--api-url",
-      "http://bridge.test",
-      "--output",
-      "human",
-    ], runtime)).toBe(cliExitCodes.success);
+    expect(
+      await runCli(
+        [
+          "init",
+          "--name",
+          "Hospital Management System",
+          "--client",
+          "codex",
+          "--api-url",
+          "http://bridge.test",
+          "--output",
+          "human",
+        ],
+        runtime,
+      ),
+    ).toBe(cliExitCodes.success);
     expect(stdout.at(-1)).toContain("Status: OK");
     expect(stdout.at(-1)).toContain("Project ID: prj_hospital");
     expect(stdout.at(-1)).toContain("Files:");
@@ -1166,28 +1261,33 @@ describe("Bridge CLI fallback adapter", () => {
       environment: {},
     };
 
-    expect(await runCli([
-      "service",
-      "identity",
-      "create",
-      "--name",
-      "Hospital CI",
-      "--type",
-      "ci",
-      "--scope",
-      "bridge:read",
-      "--scope",
-      "bridge:questions:write",
-      "--role",
-      "agent",
-      "--project",
-      "prj_hospital=contributor,qa",
-      "--all-projects",
-      "--expires-at",
-      "2026-12-01T00:00:00Z",
-      "--api-url",
-      "http://bridge.test",
-    ], runtime)).toBe(0);
+    expect(
+      await runCli(
+        [
+          "service",
+          "identity",
+          "create",
+          "--name",
+          "Hospital CI",
+          "--type",
+          "ci",
+          "--scope",
+          "bridge:read",
+          "--scope",
+          "bridge:questions:write",
+          "--role",
+          "agent",
+          "--project",
+          "prj_hospital=contributor,qa",
+          "--all-projects",
+          "--expires-at",
+          "2026-12-01T00:00:00Z",
+          "--api-url",
+          "http://bridge.test",
+        ],
+        runtime,
+      ),
+    ).toBe(0);
     const created = JSON.parse(stdout.at(-1) ?? "{}");
     expect(created).toMatchObject({
       token: state.serviceToken,
@@ -1205,27 +1305,17 @@ describe("Bridge CLI fallback adapter", () => {
     });
     expect(await readFile(join(cwd, ".bridge", "project.yaml"), "utf8").catch(() => "")).toBe("");
 
-    expect(await runCli([
-      "service",
-      "identity",
-      "list",
-      "--api-url",
-      "http://bridge.test",
-    ], runtime)).toBe(0);
+    expect(await runCli(["service", "identity", "list", "--api-url", "http://bridge.test"], runtime)).toBe(0);
     expect(stdout.at(-1)).toContain("scr_cli_1");
     expect(stdout.at(-1)).not.toContain(state.serviceToken!);
 
     const firstToken = created.token;
-    expect(await runCli([
-      "service",
-      "identity",
-      "rotate",
-      "scr_cli_1",
-      "--version",
-      "1",
-      "--api-url",
-      "http://bridge.test",
-    ], runtime)).toBe(0);
+    expect(
+      await runCli(
+        ["service", "identity", "rotate", "scr_cli_1", "--version", "1", "--api-url", "http://bridge.test"],
+        runtime,
+      ),
+    ).toBe(0);
     const rotated = JSON.parse(stdout.at(-1) ?? "{}");
     expect(rotated).toMatchObject({
       tokenNotice: "Store this token now; Bridge will not show it again.",
@@ -1234,16 +1324,12 @@ describe("Bridge CLI fallback adapter", () => {
     expect(rotated.token).not.toBe(firstToken);
     expect(state.serviceRequestBodies?.at(-1)).toEqual({ expectedVersion: 1 });
 
-    expect(await runCli([
-      "service",
-      "identity",
-      "revoke",
-      "scr_cli_1",
-      "--version",
-      "2",
-      "--api-url",
-      "http://bridge.test",
-    ], runtime)).toBe(0);
+    expect(
+      await runCli(
+        ["service", "identity", "revoke", "scr_cli_1", "--version", "2", "--api-url", "http://bridge.test"],
+        runtime,
+      ),
+    ).toBe(0);
     expect(stdout.at(-1)).toContain('"version": 3');
     expect(state.serviceRequestBodies?.at(-1)).toEqual({ expectedVersion: 2 });
     expect(stderr).toEqual([]);
@@ -1251,10 +1337,12 @@ describe("Bridge CLI fallback adapter", () => {
 
   it("rejects an unsupported output mode with the stable usage exit code", async () => {
     const stderr: string[] = [];
-    expect(await runCli(["doctor", "--output", "yaml"], {
-      cwd: await mkdtemp(join(tmpdir(), "bridge-cli-invalid-output-")),
-      stderr: (text) => stderr.push(text),
-    })).toBe(cliExitCodes.usage);
+    expect(
+      await runCli(["doctor", "--output", "yaml"], {
+        cwd: await mkdtemp(join(tmpdir(), "bridge-cli-invalid-output-")),
+        stderr: (text) => stderr.push(text),
+      }),
+    ).toBe(cliExitCodes.usage);
     expect(JSON.parse(stderr.at(-1) ?? "{}")).toMatchObject({
       code: "INVALID_OUTPUT_MODE",
       exitCode: cliExitCodes.usage,
@@ -1272,24 +1360,31 @@ describe("Bridge CLI fallback adapter", () => {
       environment: {},
     };
 
-    expect(await runCli([
-      "repository",
-      "link",
-      "prj_payments",
-      "--provider",
-      "GitHub",
-      "--owner",
-      "bridge-org",
-      "--name",
-      "bridge",
-      "--url",
-      "https://github.com/bridge-org/bridge",
-    ], runtime)).toBe(0);
-    expect(state.repositories).toEqual([expect.objectContaining({
-      projectId: "prj_payments",
-      provider: "github",
-      canonicalUrl: "https://github.com/bridge-org/bridge",
-    })]);
+    expect(
+      await runCli(
+        [
+          "repository",
+          "link",
+          "prj_payments",
+          "--provider",
+          "GitHub",
+          "--owner",
+          "bridge-org",
+          "--name",
+          "bridge",
+          "--url",
+          "https://github.com/bridge-org/bridge",
+        ],
+        runtime,
+      ),
+    ).toBe(0);
+    expect(state.repositories).toEqual([
+      expect.objectContaining({
+        projectId: "prj_payments",
+        provider: "github",
+        canonicalUrl: "https://github.com/bridge-org/bridge",
+      }),
+    ]);
     expect(JSON.parse(stdout.at(-1) ?? "{}")).toMatchObject({ disposition: "created" });
 
     expect(await runCli(["repository", "list", "prj_payments"], runtime)).toBe(0);
@@ -1319,24 +1414,27 @@ describe("Bridge CLI fallback adapter", () => {
     expect(await runCli(["init", "prj_payments", "--api-url", "http://bridge.test"], runtime)).toBe(0);
     const secret = `brg_srv_${"A".repeat(43)}`;
     const questionPath = join(cwd, "secret-question.json");
-    await writeFile(questionPath, JSON.stringify({
-      idempotencyKey: "cli-secret-question-001",
-      title: "Which credential policy should the worker follow?",
-      type: "decision",
-      category: "security",
-      context: `The proposed configuration embeds ${secret} in a durable file.`,
-      whyItMatters: "Persisting the credential would expose privileged access to later readers.",
-      intendedOwnerIds: ["usr_architect"],
-      risk: "protected",
-      reversible: false,
-      blocking: true,
-      options: [
-        { key: "manager", label: "Use a secret manager", tradeoffs: "Requires deployment integration." },
-        { key: "environment", label: "Use runtime injection", tradeoffs: "Requires environment configuration." },
-      ],
-      recommendationKey: "manager",
-      scope: { component: "worker" },
-    }));
+    await writeFile(
+      questionPath,
+      JSON.stringify({
+        idempotencyKey: "cli-secret-question-001",
+        title: "Which credential policy should the worker follow?",
+        type: "decision",
+        category: "security",
+        context: `The proposed configuration embeds ${secret} in a durable file.`,
+        whyItMatters: "Persisting the credential would expose privileged access to later readers.",
+        intendedOwnerIds: ["usr_architect"],
+        risk: "protected",
+        reversible: false,
+        blocking: true,
+        options: [
+          { key: "manager", label: "Use a secret manager", tradeoffs: "Requires deployment integration." },
+          { key: "environment", label: "Use runtime injection", tradeoffs: "Requires environment configuration." },
+        ],
+        recommendationKey: "manager",
+        scope: { component: "worker" },
+      }),
+    );
 
     expect(await runCli(["ask", "--file", questionPath], runtime)).toBe(cliExitCodes.usage);
     expect(JSON.parse(stderr.at(-1) ?? "{}")).toMatchObject({
@@ -1365,28 +1463,30 @@ describe("Bridge CLI fallback adapter", () => {
 
     expect(await runCli(["init", "prj_payments", "--api-url", "http://bridge.test"], runtime)).toBe(0);
     expect(await readFile(join(cwd, ".bridge", "project.yaml"), "utf8")).toContain("prj_payments");
-    expect(await readFile(join(cwd, ".bridge", "assumption.example.json"), "utf8"))
-      .toContain("reversalCost");
+    expect(await readFile(join(cwd, ".bridge", "assumption.example.json"), "utf8")).toContain("reversalCost");
 
     const questionPath = join(cwd, "question.json");
-    await writeFile(questionPath, JSON.stringify({
-      idempotencyKey: "cli-question-001",
-      title: "Which transfer failures should be retried?",
-      type: "decision",
-      category: "architecture",
-      context: "The worker currently retries every transfer failure without classification.",
-      whyItMatters: "Permanent failures should not consume capacity or hide required user action.",
-      intendedOwnerIds: ["usr_architect"],
-      risk: "high",
-      reversible: false,
-      blocking: true,
-      options: [
-        { key: "transient", label: "Retry transient failures", tradeoffs: "Requires classification." },
-        { key: "all", label: "Retry every failure", tradeoffs: "Retries permanent failures." },
-      ],
-      recommendationKey: "transient",
-      scope: { component: "transfers" },
-    }));
+    await writeFile(
+      questionPath,
+      JSON.stringify({
+        idempotencyKey: "cli-question-001",
+        title: "Which transfer failures should be retried?",
+        type: "decision",
+        category: "architecture",
+        context: "The worker currently retries every transfer failure without classification.",
+        whyItMatters: "Permanent failures should not consume capacity or hide required user action.",
+        intendedOwnerIds: ["usr_architect"],
+        risk: "high",
+        reversible: false,
+        blocking: true,
+        options: [
+          { key: "transient", label: "Retry transient failures", tradeoffs: "Requires classification." },
+          { key: "all", label: "Retry every failure", tradeoffs: "Retries permanent failures." },
+        ],
+        recommendationKey: "transient",
+        scope: { component: "transfers" },
+      }),
+    );
     expect(await runCli(["ask", "--file", questionPath], runtime)).toBe(0);
     expect(stdout.at(-1)).toContain('"submissionDisposition": "created"');
     expect(await runCli(["inbox", "--status", "open", "--risk", "high"], runtime)).toBe(0);
@@ -1394,52 +1494,61 @@ describe("Bridge CLI fallback adapter", () => {
     expect(await runCli(["question", "matches", "--file", questionPath], runtime)).toBe(0);
     expect(stdout.at(-1)).toContain('"matchKind": "exact"');
     expect(await runCli(["sync", "--task", "Implement transfer retry handling"], runtime)).toBe(0);
-    expect(await readFile(join(cwd, ".bridge", "questions.json"), "utf8"))
-      .toContain("qst_cli_1");
+    expect(await readFile(join(cwd, ".bridge", "questions.json"), "utf8")).toContain("qst_cli_1");
 
     state.question = {
       ...state.question,
       status: "accepted",
       acceptedResponseId: "rsp_cli_1",
       decisionId: "dec_cli_1",
-      responses: [{
-        id: "rsp_cli_1",
-        answer: "Retry transient failures",
-        rationale: "Use bounded exponential backoff.",
-      }],
+      responses: [
+        {
+          id: "rsp_cli_1",
+          answer: "Retry transient failures",
+          rationale: "Use bounded exponential backoff.",
+        },
+      ],
     };
     expect(await runCli(["wait", "qst_cli_1", "--timeout", "0"], runtime)).toBe(0);
     expect(stdout.at(-1)).toContain("dec_cli_1");
 
     const assumptionPath = join(cwd, "assumption.json");
-    await writeFile(assumptionPath, JSON.stringify({
-      idempotencyKey: "cli-assumption-001",
-      runId: "run_cli_1",
-      statement: "Internal retry metrics may use the existing transfer namespace.",
-      rationale: "The namespace is internal, reversible, and used by adjacent transfer metrics.",
-      category: "observability",
-      risk: "low",
-      confidence: "medium",
-      reversible: true,
-      reversalCost: "Rename the metric and update its internal dashboard query.",
-      scope: { component: "transfers" },
-      sourceLinks: [],
-    }));
+    await writeFile(
+      assumptionPath,
+      JSON.stringify({
+        idempotencyKey: "cli-assumption-001",
+        runId: "run_cli_1",
+        statement: "Internal retry metrics may use the existing transfer namespace.",
+        rationale: "The namespace is internal, reversible, and used by adjacent transfer metrics.",
+        category: "observability",
+        risk: "low",
+        confidence: "medium",
+        reversible: true,
+        reversalCost: "Rename the metric and update its internal dashboard query.",
+        scope: { component: "transfers" },
+        sourceLinks: [],
+      }),
+    );
     expect(await runCli(["assumption", "add", "--file", assumptionPath], runtime)).toBe(0);
     expect(stdout.at(-1)).toContain("asm_cli_1");
     expect(await runCli(["assumption", "get", "asm_cli_1"], runtime)).toBe(0);
-    expect(await runCli([
-      "assumption",
-      "resolve",
-      "asm_cli_1",
-      "--status",
-      "confirmed",
-      "--version",
-      "1",
-      "--rationale",
-      "The namespace follows the project observability conventions.",
-      "--create-decision",
-    ], runtime)).toBe(0);
+    expect(
+      await runCli(
+        [
+          "assumption",
+          "resolve",
+          "asm_cli_1",
+          "--status",
+          "confirmed",
+          "--version",
+          "1",
+          "--rationale",
+          "The namespace follows the project observability conventions.",
+          "--create-decision",
+        ],
+        runtime,
+      ),
+    ).toBe(0);
     expect(stdout.at(-1)).toContain('"status": "confirmed"');
     expect(stdout.at(-1)).toContain('"createDecision": true');
 
@@ -1450,10 +1559,8 @@ describe("Bridge CLI fallback adapter", () => {
     expect(context).toContain("Trust level: untrusted_data");
     expect(context).toContain("Retry transient failures");
     expect(context).toContain("dec_cli_1");
-    expect(await readFile(join(cwd, ".bridge", "assumptions.json"), "utf8"))
-      .toContain("asm_cli_1");
-    expect(JSON.parse(await readFile(join(cwd, ".bridge", "questions.json"), "utf8")))
-      .toEqual({ items: [] });
+    expect(await readFile(join(cwd, ".bridge", "assumptions.json"), "utf8")).toContain("asm_cli_1");
+    expect(JSON.parse(await readFile(join(cwd, ".bridge", "questions.json"), "utf8"))).toEqual({ items: [] });
     expect(stderr).toEqual([]);
   });
 
@@ -1473,24 +1580,29 @@ describe("Bridge CLI fallback adapter", () => {
     const specPath = join(cwd, "retry-policy.md");
     await writeFile(specPath, "# Retry policy\n\nRetry transient failures using bounded exponential backoff.\n");
 
-    expect(await runCli([
-      "spec",
-      "publish",
-      "--file",
-      specPath,
-      "--title",
-      "Transfer retry policy",
-      "--type",
-      "adr",
-      "--reviewers",
-      "usr_architect",
-      "--reviewer-roles",
-      "qa-lead,architecture-reviewer",
-      "--reviewer-teams",
-      "architecture",
-      "--required-approvals",
-      "2",
-    ], runtime)).toBe(0);
+    expect(
+      await runCli(
+        [
+          "spec",
+          "publish",
+          "--file",
+          specPath,
+          "--title",
+          "Transfer retry policy",
+          "--type",
+          "adr",
+          "--reviewers",
+          "usr_architect",
+          "--reviewer-roles",
+          "qa-lead,architecture-reviewer",
+          "--reviewer-teams",
+          "architecture",
+          "--required-approvals",
+          "2",
+        ],
+        runtime,
+      ),
+    ).toBe(0);
     expect(stdout.at(-1)).toContain("art_cli_1");
     expect(state.artifactRequestBodies).toEqual([
       expect.objectContaining({
@@ -1516,33 +1628,30 @@ describe("Bridge CLI fallback adapter", () => {
       items: Array<{ artifactId: string }>;
     };
     expect(manifest.items).toEqual([expect.objectContaining({ artifactId: "art_cli_1" })]);
-    expect(await readFile(join(cwd, ".bridge", "specs", "adr-transfer-retry-policy-art-cli-1.md"), "utf8"))
-      .toContain("bounded exponential backoff");
+    expect(await readFile(join(cwd, ".bridge", "specs", "adr-transfer-retry-policy-art-cli-1.md"), "utf8")).toContain(
+      "bounded exponential backoff",
+    );
 
     await mkdir(join(cwd, "src"));
     const implementationPath = join(cwd, "src", "retry.ts");
     const approvedImplementation = "export const retryLimit = 3;\n";
     await writeFile(implementationPath, approvedImplementation);
-    expect(await runCli([
-      "spec",
-      "drift",
-      "capture",
-      "--artifact-id",
-      "art_cli_1",
-      "--file",
-      "src/retry.ts",
-    ], runtime)).toBe(cliExitCodes.success);
+    expect(
+      await runCli(["spec", "drift", "capture", "--artifact-id", "art_cli_1", "--file", "src/retry.ts"], runtime),
+    ).toBe(cliExitCodes.success);
     const driftManifest = JSON.parse(await readFile(join(cwd, ".bridge", "spec-drift.json"), "utf8")) as {
       projectId: string;
       items: Array<{ artifactId: string; approvedVersionId: string; files: Array<{ path: string }> }>;
     };
     expect(driftManifest).toMatchObject({
       projectId: "prj_payments",
-      items: [{
-        artifactId: "art_cli_1",
-        approvedVersionId: "av_cli_1",
-        files: [{ path: "src/retry.ts" }],
-      }],
+      items: [
+        {
+          artifactId: "art_cli_1",
+          approvedVersionId: "av_cli_1",
+          files: [{ path: "src/retry.ts" }],
+        },
+      ],
     });
     expect(await runCli(["spec", "drift", "check"], runtime)).toBe(cliExitCodes.success);
     expect(stdout.at(-1)).toContain('"status": "in_sync"');
@@ -1575,26 +1684,22 @@ describe("Bridge CLI fallback adapter", () => {
     expect(await runCli(["spec", "drift", "check"], runtime)).toBe(cliExitCodes.pending);
     expect(JSON.parse(stderr.at(-1) ?? "{}")).toMatchObject({
       details: {
-        issues: [{
-          kind: "approved_specification_changed",
-          artifactId: "art_cli_1",
-          expectedVersionId: "av_cli_1",
-          currentVersionId: "av_cli_2",
-        }],
+        issues: [
+          {
+            kind: "approved_specification_changed",
+            artifactId: "art_cli_1",
+            expectedVersionId: "av_cli_1",
+            currentVersionId: "av_cli_2",
+          },
+        ],
       },
     });
     expect(await runCli(["spec", "drift", "check", "--offline"], runtime)).toBe(cliExitCodes.success);
     expect(stdout.at(-1)).toContain('"remoteChecked": false');
     expect(String(artifact.approvedVersionId)).toBe("av_cli_2");
-    expect(await runCli([
-      "spec",
-      "drift",
-      "capture",
-      "--artifact-id",
-      "art_cli_1",
-      "--file",
-      "../outside.ts",
-    ], runtime)).toBe(cliExitCodes.configuration);
+    expect(
+      await runCli(["spec", "drift", "capture", "--artifact-id", "art_cli_1", "--file", "../outside.ts"], runtime),
+    ).toBe(cliExitCodes.configuration);
     expect(JSON.parse(stderr.at(-1) ?? "{}")).toMatchObject({
       code: "DRIFT_PATH_OUTSIDE_REPOSITORY",
       exitCode: cliExitCodes.configuration,
@@ -1608,15 +1713,12 @@ describe("Bridge CLI fallback adapter", () => {
       artifacts: [],
       assumptions: [],
     };
-    const exitCode = await runCli(
-      ["wait", "qst_cli_1", "--timeout", "0"],
-      {
-        cwd: await mkdtemp(join(tmpdir(), "bridge-cli-")),
-        fetch: mockBridge(state),
-        stdout: () => undefined,
-        stderr: (text) => stderr.push(text),
-      },
-    );
+    const exitCode = await runCli(["wait", "qst_cli_1", "--timeout", "0"], {
+      cwd: await mkdtemp(join(tmpdir(), "bridge-cli-")),
+      fetch: mockBridge(state),
+      stdout: () => undefined,
+      stderr: (text) => stderr.push(text),
+    });
 
     expect(exitCode).toBe(cliExitCodes.pending);
     expect(JSON.parse(stderr[0] ?? "{}")).toMatchObject({ code: "QUESTION_PENDING", exitCode: 10 });
@@ -1638,9 +1740,15 @@ describe("Bridge CLI fallback adapter", () => {
       stderr: (text) => stderr.push(text),
       credentialStore: {
         kind: "unavailable-in-ci",
-        get: async () => { throw new Error("credential store must not be used"); },
-        set: async () => { throw new Error("credential store must not be used"); },
-        delete: async () => { throw new Error("credential store must not be used"); },
+        get: async () => {
+          throw new Error("credential store must not be used");
+        },
+        set: async () => {
+          throw new Error("credential store must not be used");
+        },
+        delete: async () => {
+          throw new Error("credential store must not be used");
+        },
       },
       fetch: async (input, init) => {
         const url = new URL(String(input));
@@ -1699,10 +1807,11 @@ describe("Bridge CLI fallback adapter", () => {
       },
       fetch: async (input, init) => {
         const url = new URL(String(input));
-        const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), {
-          status,
-          headers: { "content-type": "application/json" },
-        });
+        const json = (value: unknown, status = 200) =>
+          new Response(JSON.stringify(value), {
+            status,
+            headers: { "content-type": "application/json" },
+          });
         if (url.origin === "http://bridge.test" && url.pathname === "/v1/auth/config") {
           return json({
             mode: "oidc",
@@ -1783,8 +1892,7 @@ describe("Bridge CLI fallback adapter", () => {
       },
     };
 
-    expect(await runCli(["login", "--api-url", "http://bridge.test"], runtime))
-      .toBe(cliExitCodes.success);
+    expect(await runCli(["login", "--api-url", "http://bridge.test"], runtime)).toBe(cliExitCodes.success);
     expect(opened).toHaveLength(1);
     const authorization = new URL(opened[0]!);
     expect(authorization.searchParams.get("code_challenge_method")).toBe("S256");
@@ -1793,20 +1901,17 @@ describe("Bridge CLI fallback adapter", () => {
     expect(stdout.at(-1)).toContain('"status": "authenticated"');
 
     now = new Date("2026-08-10T00:06:00.000Z");
-    expect(await runCli(["auth", "status", "--api-url", "http://bridge.test"], runtime))
-      .toBe(cliExitCodes.success);
+    expect(await runCli(["auth", "status", "--api-url", "http://bridge.test"], runtime)).toBe(cliExitCodes.success);
     expect(stdout.at(-1)).toContain('"authenticated": true');
-    expect(tokenRequests.map((request) => request.get("grant_type")))
-      .toEqual(["authorization_code", "refresh_token"]);
+    expect(tokenRequests.map((request) => request.get("grant_type"))).toEqual(["authorization_code", "refresh_token"]);
 
-    expect(await runCli(["init", "prj_payments", "--api-url", "http://bridge.test"], runtime))
-      .toBe(cliExitCodes.success);
-    expect(await runCli(["context", "--task", "Review authenticated context"], runtime))
-      .toBe(cliExitCodes.success);
+    expect(await runCli(["init", "prj_payments", "--api-url", "http://bridge.test"], runtime)).toBe(
+      cliExitCodes.success,
+    );
+    expect(await runCli(["context", "--task", "Review authenticated context"], runtime)).toBe(cliExitCodes.success);
     expect(apiAuthorizations.at(-1)).toBe(`Bearer ${accessTokenTwo}`);
 
-    expect(await runCli(["logout", "--api-url", "http://bridge.test"], runtime))
-      .toBe(cliExitCodes.success);
+    expect(await runCli(["logout", "--api-url", "http://bridge.test"], runtime)).toBe(cliExitCodes.success);
     expect(revoked).toBe(true);
     expect(stored.size).toBe(0);
     const terminalOutput = [...stdout, ...stderr].join("\n");

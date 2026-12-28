@@ -736,6 +736,8 @@ Acceptance evidence:
 7. The conformance command returns named pass/fail evidence and a stable pending exit code; universal hard interception is still not claimed because vendor-private clarification UI may be unobservable.
 8. Claude Code and later-client independent runs remain cross-vendor validation work rather than a blocker for the Codex-first slice.
 
+The isolated PostgreSQL onboarding checks run `bridge conformance` against all four real specification types before simulated human acceptance and again after an API restart. A pass requires a matching back-link for each type and real pending or accepted blocking-question evidence; duplicate versions and cancelled questions cannot stand in for those records. This is repeatable transport and persistence evidence, not a new independent vendor run.
+
 ### BRG-065 — Distribute an immutable CLI release artifact
 
 - **Priority:** P1
