@@ -183,6 +183,8 @@ Acceptance criteria:
 4. Local development authentication cannot be enabled in production configuration.
 5. Resetting local data targets only the documented local environment.
 
+Published PostgreSQL and MinIO ports are explicitly bound to IPv4 loopback, including with custom host port numbers. Reapply `services:up` to older running containers; do not reset their volumes.
+
 ### BRG-004 — Add continuous integration and contract checks
 
 - **Priority:** P0
