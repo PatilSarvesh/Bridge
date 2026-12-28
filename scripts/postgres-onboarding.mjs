@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { execFile, fork } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { installLocalCli } from "./installed-cli.mjs";
 
@@ -21,6 +21,8 @@ export function onboardingTargets(env) {
     if (
       !["postgres:", "postgresql:"].includes(url.protocol) ||
       url.hostname !== "127.0.0.1" ||
+      !url.port ||
+      url.port === "0" ||
       url.pathname !== "/bridge_test" ||
       !url.username ||
       url.search ||
@@ -33,7 +35,7 @@ export function onboardingTargets(env) {
   const bootstrap = target("BRIDGE_TEST_DATABASE_URL");
   const runtime = target("BRIDGE_TEST_RUNTIME_DATABASE_URL");
   if (
-    (runtime.port || "5432") !== (bootstrap.port || "5432") ||
+    runtime.port !== bootstrap.port ||
     runtime.username !== "bridge_runtime" ||
     !/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(bootstrap.username) ||
     bootstrap.username === runtime.username
@@ -44,29 +46,58 @@ export function onboardingTargets(env) {
 }
 
 async function startApi(targets, port = 0) {
-  const { createRuntimeForServer } = await import("../apps/api/dist/runtime-bootstrap.js");
-  const { buildApp } = await import("../apps/api/dist/app.js");
-  const { runtime, postgresStore } = await createRuntimeForServer({
-    ...targets,
-    oidcEnabled: false,
-    serviceOptions: {},
+  const entrypoint = fileURLToPath(new URL("../apps/api/dist/server.js", import.meta.url));
+  const child = fork(entrypoint, [], {
+    execArgv: [],
+    stdio: ["ignore", "ignore", "ignore", "ipc"],
+    env: {
+      NODE_ENV: "development",
+      BRIDGE_API_HOST: "127.0.0.1",
+      BRIDGE_API_PORT: String(port),
+      DATABASE_URL: targets.databaseUrl,
+      BRIDGE_DEV_SEED_DATABASE_URL: targets.devSeedDatabaseUrl,
+    },
   });
-  assert.ok(postgresStore, "In-memory storage is not allowed");
-  let app;
+  const closed = new Promise((resolve) => child.once("close", resolve));
   async function close() {
+    // Deliberately stop the entire test process, not just its in-process pool.
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+    const forceStop = setTimeout(() => child.kill("SIGKILL"), 3_000);
     try {
-      await app?.close();
+      await closed;
     } finally {
-      await postgresStore.close();
+      clearTimeout(forceStop);
     }
   }
   try {
-    app = await buildApp({ service: runtime.service, principals: runtime.principals });
-    const url = await app.listen({ host: "127.0.0.1", port });
-    const ready = await fetch(url + "/health/ready");
+    const url = await new Promise((resolve, reject) => {
+      const startup = setTimeout(() => reject(new Error("Timed out starting the built Bridge API.")), 30_000);
+      child.on("error", () => {
+        clearTimeout(startup);
+        reject(new Error("Could not launch the built Bridge API. Run pnpm build first."));
+      });
+      child.once("close", (code, signal) => {
+        clearTimeout(startup);
+        reject(new Error(`Bridge API exited before readiness (${code ?? signal}). Check isolated test configuration.`));
+      });
+      child.on("message", (message) => {
+        if (message?.type !== "bridge-api:listening") return;
+        clearTimeout(startup);
+        if (
+          typeof message.address !== "string" ||
+          !/^http:\/\/127\.0\.0\.1:[1-9]\d*$/.test(message.address) ||
+          (port && message.address !== `http://127.0.0.1:${port}`)
+        ) {
+          reject(new Error("The built Bridge API did not listen on the expected loopback address."));
+          return;
+        }
+        resolve(message.address);
+      });
+    });
+    const ready = await fetch(url + "/health/ready", { redirect: "error", signal: AbortSignal.timeout(5_000) });
     assert.equal(ready.status, 200);
     assert.ok((await ready.json()).checks.some((item) => item.name === "repository" && item.backend === "postgresql"));
-    return { url, close };
+    return { url, close, pid: child.pid };
   } catch (error) {
     await close();
     throw error;
@@ -252,11 +283,13 @@ async function run() {
       assert.equal(newerPrd.version.status, "draft");
     }
 
-    // Reopen the same configured endpoint with a new service and database pool.
+    // Reopen the canonical API in a new process on the same endpoint.
     const port = Number(new URL(api.url).port);
+    const previousPid = api.pid;
     await api.close();
     api = undefined;
     api = await startApi(targets, port);
+    assert.notEqual(api.pid, previousPid);
     assert.equal((await conformance()).ok, true);
     assert.equal((await agent("wait", questionId, "--timeout", "2")).decisionId, decision.id);
     const continuation = await handoff();

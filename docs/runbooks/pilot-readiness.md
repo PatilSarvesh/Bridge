@@ -46,7 +46,7 @@ Use the same disposable cluster, test URLs and build as above. Install Google Ch
 pnpm pilot:browser
 ```
 
-This starts its own loopback API and Next.js server and drives headless Chrome in an isolated browser context. It does not use a signed-in browser profile. It repeats the real CLI handoff, choosing a non-recommended answer through the dashboard. It checks that blank and short explanations cannot be submitted, posts review feedback, verifies drafts cannot be pulled, and approves the exact specification version. After the API restarts, the CLI checks approved context, manifest identity, content hash and exported Markdown. The temporary workspace and test processes are cleaned up; synthetic records remain in the test database.
+This starts the built API entrypoint and Next.js in separate loopback processes and drives headless Chrome in an isolated browser context. It does not use a signed-in browser profile. It repeats the real CLI handoff, choosing a non-recommended answer through the dashboard. It checks that blank and short explanations cannot be submitted, posts review feedback, verifies drafts cannot be pulled, and approves the exact specification version. Both onboarding modes stop the API process and start a new process on the same address before the CLI retrieves approved context. Browser mode additionally checks manifest identity, content hash and exported Markdown. The temporary workspace and test processes are cleaned up; synthetic records remain in the test database.
 
 ## Repeatable local evidence
 

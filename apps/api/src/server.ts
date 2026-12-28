@@ -131,4 +131,6 @@ if (postgresStore) {
 
 const port = Number(process.env.BRIDGE_API_PORT ?? 4000);
 const host = process.env.BRIDGE_API_HOST ?? "127.0.0.1";
-await app.listen({ host, port });
+const address = await app.listen({ host, port });
+// A supervising parent can discover an ephemeral port without reading application logs.
+process.send?.({ type: "bridge-api:listening", address });
