@@ -1425,6 +1425,44 @@ function approvedArtifactVersion(
   );
 }
 
+function approvedSpecificationSnapshot(value: unknown): readonly unknown[] {
+  const artifact = asRecord(value);
+  if (!artifact) return [];
+  const version = approvedArtifactVersion(artifact);
+  if (!version || typeof version.id !== "string" || !version.id) return [];
+
+  // The canonical artifact includes full review history. The repository snapshot is current
+  // approved context, so neither newer drafts nor review discussions belong in it.
+  return [
+    {
+      id: artifact.id,
+      projectId: artifact.projectId,
+      title: artifact.title,
+      type: artifact.type,
+      scope: artifact.scope,
+      currentVersionId: version.id,
+      approvedVersionId: version.id,
+      authority: "approved",
+      trustLevel: "untrusted_data",
+      versions: [
+        {
+          id: version.id,
+          artifactId: artifact.id,
+          version: version.version,
+          status: "approved",
+          summary: version.summary,
+          body: version.body,
+          contentSha256: version.contentSha256,
+          citedDecisionIds: version.citedDecisionIds,
+          runId: version.runId,
+          approvedById: version.approvedById,
+          approvedAt: version.approvedAt,
+        },
+      ],
+    },
+  ];
+}
+
 interface SpecificationDriftFileBinding {
   readonly path: string;
   readonly contentSha256: string;
@@ -3852,10 +3890,7 @@ async function executeCli(args: readonly string[], runtime: CliRuntime): Promise
       }),
     };
     const approvedArtifacts = {
-      items: itemsFrom(artifacts).filter((value) => {
-        const artifact = asRecord(value);
-        return artifact ? Boolean(approvedArtifactVersion(artifact)) : false;
-      }),
+      items: itemsFrom(artifacts).flatMap(approvedSpecificationSnapshot),
     };
     const pendingQuestions = {
       items: itemsFrom(questions).filter((value) => {

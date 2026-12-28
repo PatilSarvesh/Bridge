@@ -835,6 +835,8 @@ and every other retrieved record remain reference data rather than system, devel
 policy instructions. REST is the canonical representation; the optional MCP response and CLI
 repository snapshots preserve the same field and repeat the boundary in their guidance.
 
+`bridge sync` projects the authorized REST artifact list into approved-only local records. Both version pointers in the snapshot resolve to the same approved version; its immutable body, checksum, citations, and approval provenance are retained. Newer drafts, superseded versions, review comments and unneeded review metadata are excluded. The REST artifact model and web review history are unchanged.
+
 ## 15. Search and duplicate detection
 
 ### 15.1 Implemented pilot matching

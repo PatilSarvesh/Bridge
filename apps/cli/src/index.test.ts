@@ -1564,6 +1564,74 @@ describe("Bridge CLI fallback adapter", () => {
     expect(stderr).toEqual([]);
   });
 
+  it("syncs only the approved specification even when a newer version awaits review", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "bridge-cli-approved-snapshot-"));
+    const stdout: string[] = [];
+    const state: MockState = {
+      question: {},
+      assumptions: [],
+      artifacts: [
+        {
+          id: "art_retry",
+          title: "Retry policy",
+          type: "adr",
+          scope: { component: "transfers" },
+          currentVersionId: "av_draft",
+          approvedVersionId: "av_approved",
+          versions: [
+            { id: "av_draft", status: "in_review", body: "DRAFT_ONLY_TEXT" },
+            {
+              id: "av_approved",
+              version: 2,
+              status: "approved",
+              body: "Retry transient failures with bounded backoff.",
+              approvedById: "usr_architect",
+              citedDecisionIds: ["dec_retry"],
+              reviews: [{ body: "REVIEW_ONLY_TEXT" }],
+            },
+            { id: "av_old", status: "superseded", body: "OLD_ONLY_TEXT" },
+          ],
+        },
+        {
+          id: "art_without_approval",
+          approvedVersionId: "av_unapproved",
+          versions: [{ id: "av_unapproved", status: "in_review", body: "UNAPPROVED_ONLY_TEXT" }],
+        },
+      ],
+    };
+    const runtime: Partial<CliRuntime> = {
+      cwd,
+      environment: {},
+      fetch: mockBridge(state),
+      stdout: (text) => stdout.push(text),
+    };
+
+    expect(await runCli(["sync", "prj_payments", "--api-url", "http://bridge.test"], runtime)).toBe(
+      cliExitCodes.success,
+    );
+    expect(JSON.parse(stdout.at(-1) ?? "{}")).toMatchObject({ specificationCount: 1 });
+    const snapshot = await readFile(join(cwd, ".bridge", "specifications.json"), "utf8");
+    const { items } = JSON.parse(snapshot) as { items: unknown[] };
+    expect(items).toEqual([
+      expect.objectContaining({
+        id: "art_retry",
+        approvedVersionId: "av_approved",
+        currentVersionId: "av_approved",
+        authority: "approved",
+        trustLevel: "untrusted_data",
+        versions: [
+          expect.objectContaining({
+            id: "av_approved",
+            approvedById: "usr_architect",
+            citedDecisionIds: ["dec_retry"],
+            body: "Retry transient failures with bounded backoff.",
+          }),
+        ],
+      }),
+    ]);
+    expect(snapshot).not.toMatch(/_ONLY_TEXT|av_draft|art_without_approval/);
+  });
+
   it("publishes Markdown and pulls only its approved immutable version", async () => {
     const cwd = await mkdtemp(join(tmpdir(), "bridge-cli-"));
     const stdout: string[] = [];
