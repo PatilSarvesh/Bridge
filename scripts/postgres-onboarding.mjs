@@ -139,20 +139,54 @@ async function run() {
   const temporaryRoot = await mkdtemp(join(tmpdir(), "bridge-onboarding-"));
   const cwd = join(temporaryRoot, "fresh-project");
   let cli;
+  async function invokeBridge(principal, args) {
+    const { stdout } = await execute(cli, args, {
+      cwd,
+      timeout: 20000,
+      env: { PATH: process.env.PATH, BRIDGE_PRINCIPAL_ID: principal },
+    });
+    return JSON.parse(stdout);
+  }
   async function bridge(principal, ...args) {
     try {
-      const { stdout } = await execute(cli, args, {
-        cwd,
-        timeout: 20000,
-        env: { PATH: process.env.PATH, BRIDGE_PRINCIPAL_ID: principal },
-      });
-      return JSON.parse(stdout);
+      return await invokeBridge(principal, args);
     } catch (error) {
       // Never print child arguments, resume keys or raw CLI output.
       throw new Error(`bridge ${args[0]} failed (${error.code ?? "invalid response"}).`);
     }
   }
   const agent = (...args) => bridge("agt_codex", ...args);
+  async function expectAgentFailure(args, exitCode, code) {
+    try {
+      await invokeBridge("agt_codex", args);
+    } catch (error) {
+      // Assert only stable metadata, never print CLI errors or command arguments.
+      if (error.code === exitCode) {
+        let result;
+        try {
+          result = JSON.parse(error.stderr);
+        } catch {
+          throw new Error(`Expected a structured Bridge CLI failure (${code}).`);
+        }
+        assert.equal(result?.code === code, true, `Expected Bridge CLI failure ${code}.`);
+        return;
+      }
+    }
+    throw new Error(`Expected Bridge CLI exit ${exitCode} (${code}).`);
+  }
+  function reportComplete(run) {
+    return [
+      "run",
+      "report",
+      run.id,
+      "--status",
+      "completed",
+      "--version",
+      String(run.version),
+      "--summary",
+      "Verified the approved expense storage policy.",
+    ];
+  }
   const owner = "usr_architect";
   let api;
   try {
@@ -229,6 +263,8 @@ async function run() {
     assert.equal(pending.canContinue, false);
     assert.equal(pending.run.status, "waiting_for_human");
     assert.deepEqual(pending.remainingQuestionIds, [questionId]);
+    await expectAgentFailure(reportComplete(pending.run), 11, "POLICY_BLOCKED");
+    assert.equal((await agent("run", "get", run.id)).version, pending.run.version);
     const questionPath = `/v1/questions/${questionId}`;
     const acceptance = { optionKey: "local", rationale: "The first release is a single-device prototype." };
     const accept = (principal) => requestAs(api.url, principal, `${questionPath}/accept`, acceptance);
@@ -391,8 +427,21 @@ async function run() {
         "Browser approval passed: question, change request, replacement approval and approved-only snapshot.",
       );
     }
+
+    // Context reads link a snapshot and advance the run version. Stale writers must retry from the latest record.
+    await expectAgentFailure(reportComplete(next.run), 13, "CONFLICT");
+    const current = await agent("run", "get", next.run.id);
+    assert.equal(current.status, "running");
+    assert.ok(current.version > next.run.version);
+    const completed = await agent(...reportComplete(current));
+    assert.equal(completed.status, "completed");
+    assert.equal(completed.version, current.version + 1);
+    assert.ok(completed.endedAt);
+    assert.equal(completed.continuesRunId, run.id);
+    await expectAgentFailure(reportComplete(completed), 13, "CONFLICT");
+    assert.deepEqual(await agent("run", "get", completed.id), completed);
     console.log(
-      "PostgreSQL onboarding passed: CLI registration, four-spec conformance, human approval, restart and approved context.",
+      "PostgreSQL onboarding passed: CLI registration, four-spec conformance, human approval, restart, approved context and completion.",
     );
   } finally {
     try {

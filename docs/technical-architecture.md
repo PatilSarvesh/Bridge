@@ -1008,6 +1008,7 @@ The prototype implements the manual continuation baseline across the application
 - Run status changes require `expectedVersion`; terminal states cannot transition again.
 - Unresolved blocking questions prevent both `running` and `completed` outcomes.
 - `completed` and `failed` require a concise summary; all statuses may add result links.
+- The installed CLI onboarding test verifies denial of premature completion, reloads the continued run after it retrieves approved context, completes with the current version, and verifies that the terminal state cannot be reported again.
 - The locator is stored separately from the public run record. It is currently stored as a value to allow exact replay of an idempotent start response; hashing or encryption at rest belongs to a future production identity/security slice.
 - The implementation never persists raw prompts, full outputs, transcripts, repository source, or hidden reasoning.
 

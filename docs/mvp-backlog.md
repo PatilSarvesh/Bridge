@@ -552,6 +552,8 @@ Acceptance criteria:
 4. Full prompts, outputs, and hidden reasoning are not required.
 5. Run detail exposes linked records to authorized project users.
 
+The PostgreSQL onboarding pilot uses the installed CLI to verify that an open blocker prevents completion, a context snapshot makes an old version stale, and only the continued run with a fresh version can complete. It reads back the terminal state and verifies a repeat transition is denied.
+
 ### BRG-051 — Retrieve ranked project context
 
 - **Priority:** P0
