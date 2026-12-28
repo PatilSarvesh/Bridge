@@ -285,6 +285,21 @@ cd hospital-management-system
 git init
 pnpm init
 pnpm add --save-dev /absolute/path/to/Bridge/dist/bridge-cli-0.1.0.tgz
+```
+
+If you need this project to survive an API restart, run this preflight **before** registering it:
+
+```bash
+pnpm exec bridge doctor --api-only --require-postgres --api-url http://127.0.0.1:4000
+```
+
+The preflight reads only the public API readiness endpoint. It needs no login or project and exits
+with code `3` (`POSTGRES_REQUIRED`) if the API is ready but does not report PostgreSQL. If it
+reports `memory`, point the CLI at the durable API or restart the local API with the PostgreSQL
+settings above before continuing. In-memory records do not migrate when you switch backends.
+Skip this preflight only if you intend to use the in-memory demo.
+
+```bash
 pnpm exec bridge init \
   --name "Hospital Management System" \
   --client codex \

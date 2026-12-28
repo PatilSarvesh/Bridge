@@ -53,7 +53,7 @@ export const guideSteps: readonly GuideStep[] = [
       "Initialization registers a separate Bridge project and writes repository-owned workflow files. Bridge preserves unrelated instruction content and creates the adapter for your chosen client.",
     codeLabel: "Project setup",
     code: 'pnpm exec bridge init --name "My Project" --client codex --api-url http://127.0.0.1:4000\npnpm exec bridge doctor',
-    note: "Use bridge init --dry-run first when you want to preview registration and file changes.",
+    note: "Use bridge init --dry-run to preview changes. If the project must use PostgreSQL, run the durable setup check below before registering it.",
   },
   {
     number: "04",
@@ -114,9 +114,9 @@ export const guideModes: readonly GuideMode[] = [
     eyebrow: "Optional local mode",
     description: "Keep project state across API restarts with an isolated local database.",
     detail:
-      "The default demo uses seeded in-memory state. For durable local development, use the repository's local PostgreSQL roles and an explicit loopback target; migrations remain an operator action.",
-    codeLabel: "Local-only durable setup",
-    code: 'export DATABASE_URL=postgresql://bridge_runtime:bridge_runtime@127.0.0.1:5433/bridge\nexport BRIDGE_DEV_SEED_DATABASE_URL=postgresql://bridge:bridge@127.0.0.1:5433/bridge\nDATABASE_URL="$BRIDGE_DEV_SEED_DATABASE_URL" pnpm db:migrate\npnpm dev:api',
+      "Follow Durable PostgreSQL development in the Bridge README to set up the database and start the API. Run this check from your project before init. It fails if the API is using the in-memory demo.",
+    codeLabel: "Verify before initializing your project",
+    code: "pnpm exec bridge doctor --api-only --require-postgres --api-url http://127.0.0.1:4000",
   },
 ];
 
@@ -139,6 +139,6 @@ export const guideTroubleshooting: readonly GuideTroubleshootingItem[] = [
   {
     problem: "I need data to survive an API restart",
     answer:
-      "Use the optional Durable PostgreSQL path above. Keep the target local and isolated. Never point development migrations or integration tests at a shared or production database.",
+      "Use the Durable PostgreSQL check above. If it reports in-memory storage, stop the demo API and restart it with the documented PostgreSQL settings. In-memory records do not move to PostgreSQL; register the project there before creating new records.",
   },
 ];

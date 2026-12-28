@@ -35,7 +35,7 @@ pnpm build
 pnpm pilot:onboarding
 ```
 
-Both URLs must use the same port on `127.0.0.1` and the database name `bridge_test`. Use a separate bootstrap login and the non-superuser `bridge_runtime` login. The check starts a loopback API, registers a fresh CLI project, retries a blocking question, verifies agent denial and simulated human acceptance, then reopens the API and database pool before checking the continuation and approved context. This does not replace a live human exercise or staging evidence.
+Both URLs must use the same port on `127.0.0.1` and the database name `bridge_test`. Use a separate bootstrap login and the non-superuser `bridge_runtime` login. The check starts a loopback API, runs the strict `bridge doctor --api-only --require-postgres` preflight before registering a fresh CLI project, checks the configured project, retries a blocking question, verifies agent denial and simulated human acceptance, then reopens the API and database pool before checking the continuation and approved context. This does not replace a live human exercise or staging evidence.
 
 ### Dashboard approval check
 

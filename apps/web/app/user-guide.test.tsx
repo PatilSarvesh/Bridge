@@ -15,7 +15,8 @@ describe("user guide content", () => {
     expect(guideSteps[3]?.code).toBe(guideStarterPrompt);
     expect(guideSteps[4]?.description).toContain("only as a human");
     expect(guideModes[1]?.code).toContain("--mcp-url http://127.0.0.1:4100/mcp");
-    expect(guideModes[2]?.code).toContain("BRIDGE_DEV_SEED_DATABASE_URL");
+    expect(guideModes[2]?.code).toContain("bridge doctor --api-only --require-postgres");
+    expect(guideModes[2]?.detail).toContain("before init");
     expect(guideTroubleshooting).toHaveLength(4);
   });
 });
