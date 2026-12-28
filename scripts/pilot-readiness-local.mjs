@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const requiredTargets = ["BRIDGE_TEST_DATABASE_URL", "BRIDGE_RESTORE_DATABASE_URL"];
-const localHosts = new Set(["127.0.0.1", "localhost", "::1"]);
+const reservedDatabases = new Set(["bridge", "postgres", "template0", "template1"]);
 
 function parseLocalDatabaseTarget(name, value) {
   if (typeof value !== "string" || value.length === 0) {
@@ -19,37 +19,51 @@ function parseLocalDatabaseTarget(name, value) {
   if (url.protocol !== "postgres:" && url.protocol !== "postgresql:") {
     return { error: `${name} must use the PostgreSQL protocol.` };
   }
-  if (!localHosts.has(url.hostname)) {
-    return { error: `${name} must target a loopback host for local evidence.` };
+  if (url.hostname !== "127.0.0.1") {
+    return { error: `${name} must target 127.0.0.1 for local evidence.` };
   }
-  if (!url.pathname || url.pathname === "/") {
-    return { error: `${name} must include an explicit database name.` };
+  if (
+    !/^postgres(?:ql)?:\/\/[^@/?#\s]+@127\.0\.0\.1:\d+\/[a-zA-Z_][a-zA-Z_0-9-]*$/.test(value) ||
+    !url.username ||
+    !url.port ||
+    url.port === "0"
+  ) {
+    return { error: `${name} must specify a role, explicit port and simple database name without URL options.` };
   }
-
-  let database;
-  try {
-    database = decodeURIComponent(url.pathname.slice(1));
-  } catch {
-    return { error: `${name} must include a valid database name.` };
+  const database = url.pathname.slice(1);
+  if (reservedDatabases.has(database.toLowerCase())) {
+    return { error: `${name} must target a separate test or restore database, not a default database.` };
   }
 
   return {
     target: {
       database,
       host: url.hostname,
-      port: url.port || "5432",
+      port: url.port,
     },
     value,
   };
 }
 
-function targetKey(target) {
-  return `${target.host}:${target.port}/${target.database}`;
+function configuredDatabaseName(value) {
+  try {
+    const url = new URL(value);
+    if (!["postgres:", "postgresql:"].includes(url.protocol)) return undefined;
+    const database = decodeURIComponent(url.pathname.slice(1));
+    if (url.searchParams.getAll("dbname").some((name) => name !== database)) return undefined;
+    return /^[a-zA-Z_][a-zA-Z_0-9-]*$/.test(database) ? database : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 export function validateLocalEvidenceEnvironment(environment = process.env) {
   const errors = [];
   const parsed = new Map();
+
+  if (environment.NODE_ENV === "production") {
+    errors.push("Local evidence cannot run in a production environment.");
+  }
 
   for (const name of requiredTargets) {
     const result = parseLocalDatabaseTarget(name, environment[name]);
@@ -62,15 +76,26 @@ export function validateLocalEvidenceEnvironment(environment = process.env) {
 
   const testTarget = parsed.get("BRIDGE_TEST_DATABASE_URL")?.target;
   const restoreTarget = parsed.get("BRIDGE_RESTORE_DATABASE_URL")?.target;
-  if (testTarget && restoreTarget && targetKey(testTarget) === targetKey(restoreTarget)) {
+  if (testTarget && restoreTarget && testTarget.database === restoreTarget.database) {
     errors.push("BRIDGE_TEST_DATABASE_URL and BRIDGE_RESTORE_DATABASE_URL must target different databases.");
   }
 
-  const configuredApplicationTarget = environment.DATABASE_URL;
-  if (configuredApplicationTarget && restoreTarget) {
-    const application = parseLocalDatabaseTarget("DATABASE_URL", configuredApplicationTarget);
-    if (!application.error && targetKey(application.target) === targetKey(restoreTarget)) {
-      errors.push("BRIDGE_RESTORE_DATABASE_URL must not target the configured application database.");
+  // Compare database names conservatively: different URL hosts or ports can lead to the
+  // same database through a local alias or port forward. Never copy application URLs into reports.
+  for (const name of ["DATABASE_URL", "BRIDGE_DEV_SEED_DATABASE_URL"]) {
+    if (!environment[name]) continue;
+    const database = configuredDatabaseName(environment[name]);
+    if (!database) {
+      errors.push(`${name} must identify an explicit database name, or be unset for local evidence.`);
+      continue;
+    }
+    for (const [target, variable] of [
+      [testTarget, requiredTargets[0]],
+      [restoreTarget, requiredTargets[1]],
+    ]) {
+      if (target?.database === database) {
+        errors.push(`${variable} must not use the configured application database name (${name}).`);
+      }
     }
   }
 
@@ -139,8 +164,11 @@ export function runLocalEvidence(argv = process.argv.slice(2), environment = pro
     return 2;
   }
 
-  const testEnvironment = { ...environment, BRIDGE_TEST_DATABASE_URL: validation.values.test };
-  delete testEnvironment.DATABASE_URL;
+  const smokeEnvironment = { ...environment };
+  for (const name of [...requiredTargets, "DATABASE_URL", "BRIDGE_DEV_SEED_DATABASE_URL"]) {
+    delete smokeEnvironment[name];
+  }
+  const testEnvironment = { ...smokeEnvironment, BRIDGE_TEST_DATABASE_URL: validation.values.test };
   report.checks.push(
     runCheck(
       "postgres-integration",
@@ -152,9 +180,7 @@ export function runLocalEvidence(argv = process.argv.slice(2), environment = pro
   );
   if (report.checks.at(-1).status !== "passed") return finishReport(report, argv);
 
-  const restoreEnvironment = { ...environment, BRIDGE_RESTORE_DATABASE_URL: validation.values.restore };
-  delete restoreEnvironment.DATABASE_URL;
-  delete restoreEnvironment.BRIDGE_TEST_DATABASE_URL;
+  const restoreEnvironment = { ...smokeEnvironment, BRIDGE_RESTORE_DATABASE_URL: validation.values.restore };
   report.checks.push(
     runCheck(
       "restore-verifier",
@@ -171,7 +197,7 @@ export function runLocalEvidence(argv = process.argv.slice(2), environment = pro
       "fresh-project-cli",
       "Packaged CLI fresh-project dry-run smoke test",
       ["distribution:check"],
-      environment,
+      smokeEnvironment,
       quiet,
     ),
   );

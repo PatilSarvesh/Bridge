@@ -27,7 +27,7 @@ pnpm dev
 
 For the repository-side controlled pilot readiness review, run `pnpm pilot:readiness` for a bounded report or `pnpm pilot:readiness -- --strict` as a deployment gate after the private staging, security, recovery, provider, and ownership evidence has been attached. The command is read-only and does not connect to PostgreSQL; strict mode returns exit code `10` while external evidence is missing. See [`docs/runbooks/pilot-readiness.md`](docs/runbooks/pilot-readiness.md).
 
-For repeatable local evidence, provide two explicit loopback PostgreSQL targets and run the guarded sequence below. It runs the live PostgreSQL integration/RLS tests, the read-only restore verifier, and the packaged fresh-project CLI smoke test. It rejects remote targets, requires different test and restore databases, keeps connection strings out of its bounded report, and does not mark deployment evidence complete:
+For repeatable local evidence, provide two explicit `127.0.0.1` PostgreSQL targets and run the guarded sequence below. It runs the live PostgreSQL integration/RLS tests, the read-only restore verifier, and the packaged fresh-project CLI smoke test. It rejects default databases and any overlap with the configured application or seed database names before launching checks. Its report omits connection strings and does not mark deployment evidence complete:
 
 ```bash
 export BRIDGE_TEST_DATABASE_URL='postgresql://bridge:bridge@127.0.0.1:5433/bridge_test'

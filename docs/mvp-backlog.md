@@ -1168,6 +1168,8 @@ Acceptance criteria:
 
 Local onboarding tests add synthetic two-organization REST evidence on the real PostgreSQL runtime role: same registration key creates separate projects, foreign records return masked 404s, and foreign approval attempts are rejected. This does not mark live tenant/security review complete.
 
+The local evidence runner checks both test and restore targets against configured application and seed database names before launching checks. It rejects default databases, ambiguous target URLs, and production mode. Dedicated local databases remain an operator prerequisite.
+
 Implementation note: `pnpm pilot:readiness` validates and reports the six-criterion `config/pilot-readiness.json` manifest without network or database access. `--strict` returns exit code `10` until deployment owners attach private evidence for staging, live tenant/security checks, recovery/provider exercises, onboarding acknowledgement, and named response ownership. The repository deliberately does not mark those external controls complete or store their sensitive evidence.
 
 ## 20. E12 — Post-MVP intelligence and integrations
