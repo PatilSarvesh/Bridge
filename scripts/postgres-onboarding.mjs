@@ -198,9 +198,10 @@ async function run() {
       );
       publications.set(type, publication);
     }
-    const conformance = () => agent("conformance", "--task", task, "--run-id", run.id);
+    const conformance = () => agent("conformance", "--task", task, "--run-id", run.id, "--client", "codex");
     const before = await conformance();
     assert.equal(before.ok, true);
+    assert.equal(before.client, "codex");
     assert.equal(before.runStatus, "waiting_for_human");
     assert.deepEqual(before.routedQuestionIds, [questionId]);
     assert.deepEqual(before.linkedSpecificationTypes, ["adr", "api_contract", "prd", "test_plan"]);

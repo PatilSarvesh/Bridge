@@ -66,6 +66,7 @@ interface ProjectConfig {
 }
 
 type AgentClient = "codex" | "claude_code" | "cursor" | "copilot";
+const runClients = ["codex", "claude_code", "cursor", "copilot", "custom", "unknown"] as const;
 
 interface ConnectionOptions {
   readonly apiUrl: string;
@@ -173,7 +174,7 @@ Usage:
   bridge repository list [project-id]
   bridge repository link [project-id] --provider <provider> --owner <owner> --name <name> --url <http(s)-url> [--idempotency-key <key>]
   bridge doctor [--api-only] [--require-postgres] [--api-url <url>]
-  bridge conformance [project-id] --task <description> [--run-id <id>]
+  bridge conformance [project-id] --task <description> [--run-id <id>] [--client <name>]
   bridge run start [project-id] --task <description> [--client <name>] [--capability <level>] [--continuation-mode manual|automatic] [--vendor-session-id <uuid>] [--continues <run-id> --resume-key <key>]
   bridge run get <run-id>
   bridge run report <run-id> --status <status> --version <number> [--summary <text>]
@@ -3090,6 +3091,10 @@ async function runConformance(
   if (args.includes("--run-id") && (!requestedRunId || requestedRunId.startsWith("--"))) {
     throw new CliError("RUN_ID_REQUIRED", "Provide an ID after --run-id.", cliExitCodes.usage);
   }
+  const expectedClient = args.includes("--client") ? optionValue(args, "--client") : config?.client;
+  if (args.includes("--client") && !runClients.some((client) => client === expectedClient)) {
+    throw new CliError("INVALID_CLIENT", "--client must name a supported Bridge run client.", cliExitCodes.usage);
+  }
 
   const [runsResponse, questionsResponse, artifactsResponse] = await Promise.all([
     bridgeFetch(`/v1/projects/${encodeURIComponent(projectId)}/runs`, connection, runtime),
@@ -3102,7 +3107,8 @@ async function runConformance(
       Boolean(run && (!requestedRunId || run.id === requestedRunId) && taskMatches(run.taskSummary, task)),
     )
     .sort((left, right) => String(right.startedAt ?? "").localeCompare(String(left.startedAt ?? "")));
-  const run = matchingRuns[0];
+  const clientRuns = expectedClient ? matchingRuns.filter((run) => run.client === expectedClient) : matchingRuns;
+  const run = clientRuns[0];
   const runId = typeof run?.id === "string" ? run.id : "";
   const runQuestionIds = new Set(nonEmptyArray(run?.questionIds));
   const runArtifactVersionIds = new Set(nonEmptyArray(run?.artifactVersionIds));
@@ -3154,9 +3160,11 @@ async function runConformance(
       status: runId ? "pass" : "fail",
       detail: runId
         ? `Run ${runId} is linked to the requested task.`
-        : requestedRunId
-          ? `Run ${requestedRunId} was not found or its task summary does not match.`
-          : "No run has a task summary matching the requested task.",
+        : expectedClient && matchingRuns.length > 0
+          ? `Matching task evidence is not labeled for ${expectedClient}. Use the intended client's run ID or --client.`
+          : requestedRunId
+            ? `Run ${requestedRunId} was not found or its task summary does not match.`
+            : "No run has a task summary matching the requested task.",
     },
     {
       name: "context-retrieval",
@@ -3213,6 +3221,7 @@ async function runConformance(
     task,
     runId: run?.id ?? null,
     client: run?.client ?? null,
+    expectedClient: expectedClient ?? null,
     runStatus: run?.status ?? null,
     routedQuestionIds: routedQuestions.map((question) => question?.id),
     linkedSpecificationTypes: [...linkedSpecificationTypes].sort(),
@@ -3347,7 +3356,7 @@ async function executeCli(args: readonly string[], runtime: CliRuntime): Promise
       if (!taskSummary) {
         throw new CliError("TASK_REQUIRED", "run start requires --task.", cliExitCodes.usage);
       }
-      const client = optionValue(args, "--client") ?? "codex";
+      const client = optionValue(args, "--client") ?? config?.client ?? "codex";
       if (!["codex", "claude_code", "cursor", "copilot", "custom", "unknown"].includes(client)) {
         throw new CliError("INVALID_RUN_CLIENT", "Unsupported --client value.", cliExitCodes.usage);
       }
