@@ -69,5 +69,36 @@ jobs:
           pnpm pilot:onboarding
           pnpm pilot:browser
 
+      - name: Restore and verify the synthetic pilot database
+        env:
+          POSTGRES_SERVICE_ID: ${{ job.services.postgres.id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          evidence_dir=$(mktemp -d)
+          trap 'rm -f "$evidence_dir/pilot.dump" "$evidence_dir/source.json" "$evidence_dir/restore.json"; rmdir "$evidence_dir"' EXIT
+          pg() { docker exec -i "$POSTGRES_SERVICE_ID" "$@"; }
+          pg pg_dump -U bridge --dbname=bridge_test --format=custom --no-owner --no-acl > "$evidence_dir/pilot.dump"
+          pg createdb -U bridge bridge_restore_ci
+          pg pg_restore -U bridge --dbname=bridge_restore_ci --no-owner --no-acl --exit-on-error < "$evidence_dir/pilot.dump"
+
+          export CI_MAINTENANCE_PASSWORD="$(openssl rand -hex 24)"
+          docker exec -i --env CI_MAINTENANCE_PASSWORD "$POSTGRES_SERVICE_ID" \
+            psql -X -U bridge -d bridge_test -v ON_ERROR_STOP=1 <<'SQL'
+          \getenv maintenance_password CI_MAINTENANCE_PASSWORD
+          ALTER ROLE bridge_maintenance PASSWORD :'maintenance_password';
+          SQL
+          for target in bridge_test bridge_restore_ci; do
+            pg psql -X -U bridge -d "$target" -v ON_ERROR_STOP=1 <<'SQL'
+          GRANT USAGE ON SCHEMA public, drizzle TO bridge_maintenance;
+          GRANT SELECT ON ALL TABLES IN SCHEMA public, drizzle TO bridge_maintenance;
+          SQL
+          done
+          for pair in 'bridge_test:source' 'bridge_restore_ci:restore'; do
+            BRIDGE_RESTORE_DATABASE_URL="postgresql://bridge_maintenance:${CI_MAINTENANCE_PASSWORD}@127.0.0.1:5432/${pair%:*}" \
+              pnpm restore:verify > "$evidence_dir/${pair#*:}.json"
+          done
+          node scripts/verify-ci-restore-evidence.mjs "$evidence_dir/source.json" "$evidence_dir/restore.json"
+
       - name: Audit production dependencies
         run: pnpm dependency:check

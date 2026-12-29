@@ -1085,6 +1085,8 @@ Acceptance criteria:
 4. Health endpoints distinguish liveness and readiness.
 5. Runbook covers queue backlog, failed migrations, identity outage, and notification outage.
 
+CI now dumps populated synthetic pilot data, restores it into a separate database in its disposable PostgreSQL service, and compares read-only verifier reports. Deployment-owner recovery and provider PITR evidence remain external.
+
 ### BRG-104 — Establish observability and service objectives
 
 - **Priority:** P0

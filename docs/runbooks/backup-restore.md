@@ -24,6 +24,8 @@ Do not place database URLs, provider credentials, snapshot identifiers containin
 
 Managed-provider snapshots/PITR are the production mechanism. A custom-format `pg_dump` is useful as an additional portable exercise. Inject the following values through the operator's secret manager or shell environment; do not commit them:
 
+Bridge CI also performs this dump/restore round trip with synthetic onboarding data inside its own disposable PostgreSQL container. It restores to a separate empty database, runs the verifier using the maintenance role, and compares source and restored row counts, migration history, artifact checks and tenant integrity. CI does not upload the dump or mark deployment recovery evidence complete.
+
 ```bash
 export BRIDGE_SOURCE_DATABASE_URL='postgresql://...'
 export BRIDGE_BACKUP_FILE='/secure/operator/path/bridge-restore-test.dump'

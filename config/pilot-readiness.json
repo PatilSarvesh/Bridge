@@ -58,11 +58,12 @@
       "owner": "Service owner",
       "evidence": [
         { "kind": "document", "value": "docs/runbooks/backup-restore.md" },
+        { "kind": "repository", "value": ".github/workflows/ci.yml" },
         { "kind": "document", "value": "docs/runbooks/incidents.md#notification-provider-outage" },
         { "kind": "command", "value": "BRIDGE_RESTORE_DATABASE_URL=<isolated-url> pnpm restore:verify" },
         { "kind": "command", "value": "CI=true pnpm check" }
       ],
-      "notes": "Injected worker failure and retry tests are repository evidence; a dated isolated restore and provider failure-window exercise are still required."
+      "notes": "Synthetic PostgreSQL dump/restore and injected worker failure and retry tests are repository evidence; deployment recovery and provider failure-window evidence are still required."
     },
     {
       "id": "brg-112-5-onboarding-boundary",
